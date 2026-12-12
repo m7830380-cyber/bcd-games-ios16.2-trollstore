@@ -27,6 +27,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include <Foundation/Foundation.h>
 
 #include "madeira_ir_abi.h"
@@ -270,6 +273,36 @@ static IRDescriptorRangeType map_range(uint32_t t) {
  * header is already on this file's include path, and the compiler lives in the
  * SAME Mach-O image as this function, so no dlopen and no restated layout. */
 #include "airconv_public.h"
+
+static int mad_host_ios_major(void) {
+#ifdef __APPLE__
+    static int cached = -1;
+    if (cached < 0) {
+        char v[32] = {0};
+        size_t n = sizeof(v) - 1;
+        cached = (sysctlbyname("kern.osproductversion", v, &n, NULL, 0) == 0) ? atoi(v) : 0;
+    }
+    return cached;
+#else
+    return 0;
+#endif
+}
+
+/* iOS 16/17 Metal rejects MSL 3.2 shaders ("Function ... is using language
+ * version 3.2 which is incompatible with this OS"). Clamp the deployment
+ * target and airconv Metal version to what the running iOS supports. */
+static const char *mad_effective_ios_version(uint32_t target_os, const char *requested) {
+    if (target_os != MADEIRA_IR_OS_IOS) return requested;
+    int host = mad_host_ios_major();
+    if (host > 0 && host < 17) return "16.0";
+    if (host == 17) return "17.0";
+    return requested;
+}
+
+static enum SM50_SHADER_METAL_VERSION mad_airconv_metal_version(void) {
+    int host = mad_host_ios_major();
+    return (host > 0 && host < 18) ? SM50_SHADER_METAL_310 : SM50_SHADER_METAL_320;
+}
 
 enum mad_container { MAD_CONTAINER_BAD = 0, MAD_CONTAINER_DXIL, MAD_CONTAINER_SM5 };
 
@@ -932,7 +965,7 @@ static int mad_airconv_convert_tess(struct madeira_ir_convert_args *a,
 
     {   /* cache identity: every input that shapes the output */
         uint64_t key = 1469598103934665603ull;
-        uint32_t mv = SM50_SHADER_METAL_320, ver = MAD_SC_VERSION, st[2] = { a->tess_stage, a->tess_index_format };
+        uint32_t mv = (uint32_t)mad_airconv_metal_version(), ver = MAD_SC_VERSION, st[2] = { a->tess_stage, a->tess_index_format };
         const char *stamp = MAD_SC_BUILD;
         mad_sc_hash_add(&key, "tess", 4);
         mad_sc_hash_add(&key, bc, bclen);
@@ -1008,7 +1041,7 @@ static int mad_airconv_convert_tess(struct madeira_ir_convert_args *a,
         struct SM50_SHADER_IA_INPUT_LAYOUT_DATA ia;
         struct SM50_SHADER_GS_PASS_THROUGH_DATA gsp;
         int rc;
-        memset(&common, 0, sizeof common); common.type = SM50_SHADER_COMMON; common.metal_version = SM50_SHADER_METAL_320;
+        memset(&common, 0, sizeof common); common.type = SM50_SHADER_COMMON; common.metal_version = mad_airconv_metal_version();
         memset(&tess, 0, sizeof tess); tess.type = SM50_SHADER_PSO_TESSELLATOR; tess.next = &common;
         tess.max_potential_tess_factor = a->ret_max_potential_factor;
         if (object) {
@@ -1110,7 +1143,7 @@ static int mad_airconv_convert_gs(struct madeira_ir_convert_args *a,
 
     {   /* cache identity: every input that shapes the output */
         uint64_t key = 1469598103934665603ull;
-        uint32_t mv = SM50_SHADER_METAL_320, ver = MAD_SC_VERSION, st[3] = { a->gs_stage, a->tess_index_format, a->gs_strip ? 1u : 0u };
+        uint32_t mv = (uint32_t)mad_airconv_metal_version(), ver = MAD_SC_VERSION, st[3] = { a->gs_stage, a->tess_index_format, a->gs_strip ? 1u : 0u };
         const char *stamp = MAD_SC_BUILD;
         mad_sc_hash_add(&key, "geom", 4);
         mad_sc_hash_add(&key, bc, bclen);
@@ -1152,7 +1185,7 @@ static int mad_airconv_convert_gs(struct madeira_ir_convert_args *a,
         struct SM50_SHADER_IA_INPUT_LAYOUT_DATA ia;
         struct SM50_SHADER_PSO_GEOMETRY_SHADER_DATA geom;
         int rc;
-        memset(&common, 0, sizeof common); common.type = SM50_SHADER_COMMON; common.metal_version = SM50_SHADER_METAL_320;
+        memset(&common, 0, sizeof common); common.type = SM50_SHADER_COMMON; common.metal_version = mad_airconv_metal_version();
         memset(&geom, 0, sizeof geom); geom.type = SM50_SHADER_PSO_GEOMETRY_SHADER; geom.strip_topology = a->gs_strip ? true : false;
         if (object) {
             memset(&ia, 0, sizeof ia);
@@ -1308,7 +1341,7 @@ static int mad_airconv_convert(struct madeira_ir_convert_args *a,
         void *chain;
         memset(&common, 0, sizeof common);
         common.type = SM50_SHADER_COMMON;
-        common.metal_version = SM50_SHADER_METAL_320;
+        common.metal_version = mad_airconv_metal_version();
         chain = &common;
 
         /* ml1023: the pixel stage must be compiled against its PSO facts.
@@ -1369,7 +1402,7 @@ static int mad_airconv_convert(struct madeira_ir_convert_args *a,
          * compiled for a different layout. */
         {
             uint64_t key = 1469598103934665603ull;
-            uint32_t mv = SM50_SHADER_METAL_320, ver = MAD_SC_VERSION;
+            uint32_t mv = (uint32_t)mad_airconv_metal_version(), ver = MAD_SC_VERSION;
             mad_sc_hash_add(&key, bc, bclen);
             mad_sc_hash_add(&key, &mv, sizeof mv);
             mad_sc_hash_add(&key, &ver, sizeof ver);
@@ -1807,6 +1840,7 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
     uint64_t lg_hash = 0;
     int lg_want = mad_loop_guard_wanted((const void *)(uintptr_t)a->dxil, (size_t)a->dxil_len, &lg_hash);
     int status = MADEIRA_IR_COMPILE_FAILED;
+    const char *eff_os_ver = mad_effective_ios_version(a->target_os, (const char *)(uintptr_t)a->os_version);
     const char *entry = (const char *)(uintptr_t)a->entry_point;
     IRShaderStage stage = IRShaderStageInvalid;
     size_t need = 0;
@@ -1838,7 +1872,9 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
         env.build_stamp = MAD_SC_BUILD;
         env.ags_rewrite = (uint32_t)mad_ags_enabled() | (lg_want ? 2u : 0u);   /* madeira-bcd: a capped shader is another conversion */
         env.compat_flags = mad_ir_compat_flags();
-        mad_dxc_key(a, &env, &dxc_key, &dxc_check);
+        struct madeira_ir_convert_args key_args = *a;
+        key_args.os_version = (uint64_t)(uintptr_t)eff_os_ver;
+        mad_dxc_key(&key_args, &env, &dxc_key, &dxc_check);
         if (dxc_slot) hit = mad_dxc_slot_take(dxc_key, dxc_check, &hit_len);
         if (!hit && dxc_disk) {
             char path[1200];
@@ -1990,7 +2026,7 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
     g_ir.IRCompilerSetMinimumDeploymentTarget(
         compiler,
         a->target_os == MADEIRA_IR_OS_MACOS ? IROperatingSystem_macOS : IROperatingSystem_iOS,
-        (const char *)(uintptr_t)a->os_version);
+        eff_os_ver);
     g_ir.IRCompilerSetMinimumGPUFamily(compiler, (IRGPUFamily)a->gpu_family);
     /* ml932: "HLSL shaders may legally treat textures as texture arrays and
      * vice-versa" (converter manual, Texture arrays). UE binds one resource
