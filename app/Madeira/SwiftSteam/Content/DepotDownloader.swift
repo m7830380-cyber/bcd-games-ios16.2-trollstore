@@ -198,7 +198,7 @@ final class DepotDownloader {
                 }
                 dlcKeyApps[depot.depotID] = issued.appID
             }
-            let key: Data
+            var key: Data
             do {
                 key = try await depotKey(depotID: depot.depotID, appID: dlcKeyApps[depot.depotID] ?? app.appID)
             } catch SteamError.depotKeyNotFound(let refused) {
@@ -213,11 +213,28 @@ final class DepotDownloader {
                 throw SteamError.depotKeyNotFound(refused)
             }
             if session.steamID != 0 { accountID = session.steamID }
-            let contentAppID = dlcKeyApps[depot.depotID] ?? (!app.freeToDownload ? (depot.fromApp ?? app.appID) : app.appID)
+            var contentAppID = dlcKeyApps[depot.depotID] ?? (!app.freeToDownload ? (depot.fromApp ?? app.appID) : app.appID)
             // A beta's own manifest is requested under its branch name.
-            let manifest = try await fetchManifest(depotID: depot.depotID, appID: contentAppID,
+            let manifest: DepotManifest
+            do {
+                manifest = try await fetchManifest(depotID: depot.depotID, appID: contentAppID,
                                                    manifestGID: gid, key: key, hosts: hosts,
                                                    branch: depot.hasOwnManifest(app.branch) ? app.branch : nil)
+            } catch SteamError.contentRefused(let status) where
+                (status == 401 || status == 403) && depot.dlcAppID == nil && !app.freeToDownload &&
+                app.branch == SteamAppInfo.publicBranch && depot.fromApp == contentAppID && contentAppID != app.appID {
+                // Modified by BCD (2026-12-02): a shared public depot can belong to a different app in PICS while its
+                // download permission is scoped to the installing app. Require this account's depot license and fresh
+                // authorization from Steam before using that second request context (Send Log 2KGGBS).
+                try Task.checkCancellation()
+                guard accountID != 0, await ownedDepots()?.contains(depot.depotID) == true,
+                      session.steamID == accountID else { throw SteamError.contentRefused(status) }
+                key = try await depotKey(depotID: depot.depotID, appID: app.appID, refresh: true)
+                SteamLog.event("[steam-depot] shared-context depot=\(depot.depotID) from=\(contentAppID) app=\(app.appID)")
+                contentAppID = app.appID
+                manifest = try await fetchManifest(depotID: depot.depotID, appID: contentAppID,
+                                                   manifestGID: gid, key: key, hosts: hosts, requireRequestCode: true)
+            }
             var auth: [String: String] = [:]
             for host in pool {
                 auth[host] = await cdnAuthFragment(depotID: depot.depotID, appID: contentAppID, host: host)
@@ -253,7 +270,7 @@ final class DepotDownloader {
         // The percentage outlives the app (a pause, then a close from the app
         // switcher): the next start lists the game as paused at this point.
         Self.saveSnapshot(state, journalDir: journalDir)
-        var lastSnapshot = Date()
+        let lastSnapshot = Date()
         defer { Self.saveSnapshot(state, journalDir: journalDir) }
 
         let remaining = prepared.remainingUncompressed
@@ -294,53 +311,24 @@ final class DepotDownloader {
         }
         let started = Date()
         let resumedBytes = state.doneBytes
-        var lastReport = Date.distantPast
         // madeira-bcd (Porthole port, item 6): with bcd.cfg drive-gentle-writes = 1 a slow external drive gets fewer writers
         // (BCDDriveSpeed.swift); nil, the usual number, in every other case and always without the key.
         let gentleChunks = await Self.gentleChunks?(installURL)
-        for (index, plan) in plans.enumerated() {
-            let journal = try JournalWriter(url: prepared.journals[index])
-            defer { journal.close() }
-            let work = work[index]
-            let paths = prepared.paths[index]
-            // A PC answers many requests on one connection at once (for the depots it serves; the others keep the usual number).
-            let maximum = peer?.serves(plan.depotID) == true ? 16 : maxConcurrentChunks, attempts = attemptsPerChunk
-            try await withThrowingTaskGroup(of: (UInt64, UInt64, Bool).self) { group in
-                var next = 0
-                func enqueue() {
-                    guard next < work.count else { return }
-                    let item = work[next]; next += 1
-                    let chunk = plan.manifest.files[item.file].chunks[item.chunk]
-                    let path = paths[item.file]
-                    group.addTask {
-                        try await Self.fetchChunk(chunk, plan: plan, peer: peer, path: path, attempts: attempts, seed: item.file &+ item.chunk)
-                        return (item.key, UInt64(chunk.compressedSize), false)
-                    }
-                }
-                for _ in 0..<min(gentleChunks ?? maximum, work.count) { enqueue() }
-                for try await (key, bytes, reused) in group {
-                    journal.append(key)
-                    state.doneBytes += bytes
-                    if reused { state.reusedBytes += bytes }
-                    let now = Date()
-                    if now.timeIntervalSince(lastReport) >= 0.25 {
-                        lastReport = now
-                        let elapsed = now.timeIntervalSince(started)
-                        if elapsed > 1 { state.bytesPerSecond = Double(state.doneBytes &- resumedBytes) / elapsed }
-                        if let peer {
-                            state.pcBytes = peer.bytes
-                            state.pcDropped = !peer.usable
-                        }
-                        report(state)
-                    }
-                    if now.timeIntervalSince(lastSnapshot) >= 2 {
-                        lastSnapshot = now
-                        Self.saveSnapshot(state, journalDir: journalDir)
-                    }
-                    enqueue()
-                }
-            }
-        }
+        let journalURLs = prepared.journals
+        let workSets = work
+        let pathSets = prepared.paths
+        let maxChunks = maxConcurrentChunks
+        let retryAttempts = attemptsPerChunk
+        let initialSnapshotTime = lastSnapshot
+        let initialState = state
+        let finalState = try await Self.downloadPlansChunks(
+            plans: plans, journals: journalURLs, workSets: workSets, pathSets: pathSets,
+            peer: peer, gentleChunks: gentleChunks, maxConcurrentChunks: maxChunks, attemptsPerChunk: retryAttempts,
+            journalDir: journalDir, started: started, resumedBytes: resumedBytes, initialSnapshot: initialSnapshotTime,
+            initialState: initialState,
+            onProgress: { @MainActor snapshot in report(snapshot) }
+        )
+        state = finalState
 
         if state.reusedBytes > 0 {
             SteamLog.event("[steam-depot] checked app=\(app.appID) reused-bytes=\(state.reusedBytes) fetched-bytes=\(state.doneBytes &- resumedBytes)")
@@ -419,12 +407,12 @@ final class DepotDownloader {
         return ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).contains { $0.hasSuffix(".journal") }
     }
 
-    private static let snapshotName = "progress.json"
+    private nonisolated static let snapshotName = "progress.json"
     private struct Snapshot: Codable { var totalBytes: UInt64; var doneBytes: UInt64 }
 
     /// Writes the byte counts next to the journals. Never creates the folder:
     /// a finished install has removed it, and nothing is written then.
-    static func saveSnapshot(_ progress: SteamDownloadProgress, journalDir: URL) {
+    nonisolated static func saveSnapshot(_ progress: SteamDownloadProgress, journalDir: URL) {
         guard progress.totalBytes > 0,
               let data = try? JSONEncoder().encode(Snapshot(totalBytes: progress.totalBytes, doneBytes: progress.doneBytes))
         else { return }
@@ -710,6 +698,71 @@ final class DepotDownloader {
 
     // MARK: - Chunks
 
+    private nonisolated static func downloadPlansChunks(
+        plans: [DepotPlan],
+        journals: [URL],
+        workSets: [[WorkItem]],
+        pathSets: [[String]],
+        peer: SteamPeerChunkSource?,
+        gentleChunks: Int?,
+        maxConcurrentChunks: Int,
+        attemptsPerChunk: Int,
+        journalDir: URL,
+        started: Date,
+        resumedBytes: UInt64,
+        initialSnapshot: Date,
+        initialState: SteamDownloadProgress,
+        onProgress: @escaping @Sendable (SteamDownloadProgress) async -> Void
+    ) async throws -> SteamDownloadProgress {
+        var state = initialState
+        var lastReport = Date.distantPast
+        var lastSnapshot = initialSnapshot
+        for (index, plan) in plans.enumerated() {
+            let journal = try JournalWriter(url: journals[index])
+            defer { journal.close() }
+            let work = workSets[index]
+            let paths = pathSets[index]
+            // A PC answers many requests on one connection at once (for the depots it serves; the others keep the usual number).
+            let maximum = peer?.serves(plan.depotID) == true ? 16 : maxConcurrentChunks, attempts = attemptsPerChunk
+            try await withThrowingTaskGroup(of: (UInt64, UInt64, Bool).self) { group in
+                var next = 0
+                func enqueue() {
+                    guard next < work.count else { return }
+                    let item = work[next]; next += 1
+                    let chunk = plan.manifest.files[item.file].chunks[item.chunk]
+                    let path = paths[item.file]
+                    group.addTask {
+                        try await fetchChunk(chunk, plan: plan, peer: peer, path: path, attempts: attempts, seed: item.file &+ item.chunk)
+                        return (item.key, UInt64(chunk.compressedSize), false)
+                    }
+                }
+                for _ in 0..<min(gentleChunks ?? maximum, work.count) { enqueue() }
+                for try await (key, bytes, reused) in group {
+                    journal.append(key)
+                    state.doneBytes += bytes
+                    if reused { state.reusedBytes += bytes }
+                    enqueue()
+                    let now = Date()
+                    if now.timeIntervalSince(lastReport) >= 0.25 {
+                        lastReport = now
+                        let elapsed = now.timeIntervalSince(started)
+                        if elapsed > 1 { state.bytesPerSecond = Double(state.doneBytes &- resumedBytes) / elapsed }
+                        if let peer {
+                            state.pcBytes = peer.bytes
+                            state.pcDropped = !peer.usable
+                        }
+                        await onProgress(state)
+                    }
+                    if now.timeIntervalSince(lastSnapshot) >= 2 {
+                        lastSnapshot = now
+                        saveSnapshot(state, journalDir: journalDir)
+                    }
+                }
+            }
+        }
+        return state
+    }
+
     private nonisolated static func fetchChunk(_ chunk: DepotManifest.ChunkEntry, plan: DepotPlan, peer: SteamPeerChunkSource? = nil,
                                                path: String, attempts: Int, seed: Int) async throws {
         if let peer, peer.serves(plan.depotID) {
@@ -968,10 +1021,10 @@ final class DepotDownloader {
     }
 
     func fetchManifest(depotID: UInt32, appID: UInt32, manifestGID: UInt64,
-                               key: Data, hosts: [String], branch: String? = nil) async throws -> DepotManifest {
+                       key: Data, hosts: [String], branch: String? = nil, requireRequestCode: Bool = false) async throws -> DepotManifest {
         let cacheFolder = manifestCacheFolder
         let cacheFile = cacheFolder?.appendingPathComponent(Self.manifestCacheName(depotID: depotID, manifestGID: manifestGID, key: key))
-        if let cacheFile, FileManager.default.fileExists(atPath: cacheFile.path) {
+        if !requireRequestCode, let cacheFile, FileManager.default.fileExists(atPath: cacheFile.path) {
             let parseStarted = Date()
             let depotCache = depotCache
             let manifest = await Task.detached(priority: .userInitiated) { () -> DepotManifest? in
@@ -989,7 +1042,8 @@ final class DepotDownloader {
             try? FileManager.default.removeItem(at: cacheFile)   // unreadable: ask again
         }
         let fetchStarted = Date()
-        var requestCode = try await manifestRequestCode(depotID: depotID, appID: appID, manifestGID: manifestGID, branch: branch)
+        var requestCode = try await manifestRequestCode(depotID: depotID, appID: appID, manifestGID: manifestGID,
+                                                        branch: branch, requireCode: requireRequestCode)
         var lastError: Error = SteamError.manifestFetchFailed("None of the content servers sent it.")
         // The manifest carries the SHA-1s chunks are checked against, so it comes over HTTPS whenever an HTTPS server is
         // in the list (the last-resort host always is one); plain-HTTP hosts serve chunks only.
@@ -1009,7 +1063,8 @@ final class DepotDownloader {
             if round == 1 {
                 guard !refusals.isEmpty else { break }
                 SteamLog.event("[steam-depot] manifest refused app=\(appID) depot=\(depotID) code=\(requestCode == 0 ? "none" : "yes") tokens=\(authorized)/\(servers.count) refusals=\(refusals.joined(separator: ",")) retry=fresh-code")
-                requestCode = try await manifestRequestCode(depotID: depotID, appID: appID, manifestGID: manifestGID, branch: branch)
+                requestCode = try await manifestRequestCode(depotID: depotID, appID: appID, manifestGID: manifestGID,
+                                                           branch: branch, requireCode: requireRequestCode)
                 refusals = []; authorized = 0
             }
             for host in servers {
@@ -1145,8 +1200,8 @@ final class DepotDownloader {
 
     // MARK: - Depot Key
 
-    func depotKey(depotID: UInt32, appID: UInt32, logRefusal: Bool = true) async throws -> Data {
-        if let cached = depotKeys[depotID] { return cached }
+    func depotKey(depotID: UInt32, appID: UInt32, logRefusal: Bool = true, refresh: Bool = false) async throws -> Data {
+        if !refresh, let cached = depotKeys[depotID] { return cached }
         try await session.ensureConnected()
 
         var request = CMsgClientGetDepotDecryptionKey()
@@ -1175,7 +1230,8 @@ final class DepotDownloader {
 
     // MARK: - Manifest Request Code
 
-    private func manifestRequestCode(depotID: UInt32, appID: UInt32, manifestGID: UInt64, branch: String? = nil) async throws -> UInt64 {
+    private func manifestRequestCode(depotID: UInt32, appID: UInt32, manifestGID: UInt64, branch: String? = nil,
+                                     requireCode: Bool = false) async throws -> UInt64 {
         try await session.ensureConnected()
         var encoder = ProtobufEncoder()
         encoder.writeUInt32(fieldNumber: 1, value: appID)
@@ -1200,7 +1256,7 @@ final class DepotDownloader {
                 if tag.fieldNumber == 1 {
                     // manifest_request_code is fixed64 on the wire
                     let code = tag.wireType == .fixed64 ? try decoder.readFixed64() : try decoder.readVarint()
-                    if code != 0 { return code }
+                    if code != 0 && (!requireCode || eresult == 1) { return code }
                     continue
                 }
                 try decoder.skip(wireType: tag.wireType)
@@ -1210,6 +1266,7 @@ final class DepotDownloader {
         if eresult != 1 {
             SteamLog.event("[steam-depot] manifest-code refused app=\(appID) depot=\(depotID) eresult=\(eresult) tries=3")
         }
+        if requireCode { throw SteamError.manifestFetchFailed("Steam did not authorize the file list for this app.") }
         return 0
     }
 
@@ -1343,9 +1400,9 @@ final class DepotDownloader {
 
     /// Unified-service GetCDNAuthToken → "?auth=…" query fragment for this
     /// depot on this host. An empty token is normal outside regional edge
-    /// networks. Cached per depot and host.
+    /// networks. Cached per app, depot and host.
     private func cdnAuthFragment(depotID: UInt32, appID: UInt32, host: String, refresh: Bool = false) async -> String {
-        let cacheKey = "\(depotID)|\(host)"
+        let cacheKey = "\(appID)|\(depotID)|\(host)"
         if !refresh, let cached = cdnAuthTokens[cacheKey], cached.until > Date() { return cached.fragment }
 
         // host_name must be the bare hostname, not the https:// URL

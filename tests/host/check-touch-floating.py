@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright 2026 thebcd69 (BCD)
 # BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+# Portions copyright 2026 sky9662: from thebcd69/bcd-games pull request #69
 """Floating sticks and six more built-in touch layouts (Porthole port, item 9). No iPhone.
 
 1. The geometry, compiled and run on the host: a floating stick's zone and where its ring is drawn (TouchGamepad.swift,
@@ -92,7 +93,7 @@ check("the session applies it and draws the controls again only when it changes"
       "if BCDTouchFeel.floatingSticks != (current.floatingSticks == true) {" in apply and "BCDTouchFeelModel.shared.colorChanged()" in apply)
 layer = block(controls, "struct BCDTouchLayer: View {")
 old_each = re.sub(r"\s+", " ", "ForEach(items) { item in BCDTouchControl(item: item, screen: screen, layoutScale: layoutScale, opacity: opacity, "
-                  "editing: editing, selected: editing && selected == item.id, input: input, arranging: arranging, look: look) .equatable() }")
+                  "editing: editing, selected: editing && (selected == item.id || selectedIDs.contains(item.id)), input: input, arranging: arranging, look: look) .equatable() }")
 check("off (or editing), the layer draws every control as before; on, the sticks' zones go under every other control",
       "var floatingSticks = false" in layer and "if floatingSticks && !editing {" in layer and old_each in re.sub(r"\s+", " ", layer)
       and layer.index("BCDTouchFloatingStick(") < layer.index("items.filter { !$0.action.isControllerStick }"))

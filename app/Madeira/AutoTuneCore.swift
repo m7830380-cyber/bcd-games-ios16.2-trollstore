@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright 2026 thebcd69 (BCD)
 // BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+// Portions copyright 2026 Taala2: the [prev-end] skip and the exits of a system32 program Wine could not start, from thebcd69/bcd-games pull request #64
 //
 //  AutoTuneCore.swift
 //  Madeira
@@ -53,6 +54,9 @@ struct AutoTuneRule: Codable {
     /// How far the session got (AutoTuneLogFacts.stage).
     var minStage: Int?
     var maxStage: Int?
+    /// Round 1006: the session's build ("build N") was at least this, and the log must carry one. Pairs with maxBuild when an older
+    /// fixedIn rule and a newer open/fixedIn rule share the same signal (e.g. SocialClubHelper.exe or BASS NtProtectVirtualMemory).
+    var minBuild: Int?
     /// Round 668 (merge N056): the session's build (the log's "build N") was at most this; a log without a build passes. For a rule whose
     /// signals mean something else once a later build changed a default (the Mono chunk rules: MADEIRA_MZ_VIEW_CHECK is on from build 652).
     var maxBuild: Int?
@@ -76,6 +80,15 @@ struct AutoTuneRule: Codable {
     /// disk-full refusal, or its disk use is 90 % of the cap or more. A rule with true is skipped when the stats line says the cap was far
     /// (a larger file changes nothing: the memory that filled the limit was not the guest's); a log without the stats line passes.
     var swapCapHit: Bool?
+    /// A late log from JIT-pool setup may already contain an answer to the last debugger request.
+    var unansweredJITPoolRequest: Bool?
+    /// Wine prints an eight-digit instruction address for a fault in a 32-bit process.
+    var requires32BitFaultPC: Bool?
+    /// An address-window setting cannot work when every measured refusal had less VA than it needs.
+    var wowFreeVAMinMB: Int?
+    var requiresObservedFrames: Bool?
+    var requiresQwaveLoaderThread: Bool?
+    var requiresRepeatedShortAudioPasses: Bool?
     /// May replace a line auto-tune kept earlier with the same key (a larger swap file
     /// after the first was not enough). Never a key the user sets.
     var upgrade: Bool?
@@ -189,6 +202,10 @@ struct AutoTuneLogFacts: Codable, Equatable {
     var returnedToLibrary = false
     var exitStatus: UInt32?
     var unhandled = 0
+    var fault32BitPC = false
+    var largestWOWFreeVAMB: Int?
+    var qwaveLoaderFailed = false
+    var repeatedShortAudioPasses: Bool?
     /// madeira-bcd (round 630, agent O2 S6; No More Room in Hell N6EG31, X8FMD9): in a Dock session, the game's window came up
     /// ("[launch-view] dismissed reason=game-window"), and the unhandled exceptions and error exits counted before it (the Dock's Steam
     /// client crashing at its start, before the game needed it): those are not the game's.
@@ -329,6 +346,9 @@ struct AutoTuneLogFacts: Codable, Equatable {
     var jitDebuggerUnanswered = false
     var jitPoolFailed = false
     var wineNeverStarted: Bool { jitDebuggerUnanswered && jitPoolFailed }
+    var jitPoolRequestRegion: String?
+    var jitPoolReplySeen: Bool?
+    var jitPoolRequestAnswered: Bool { jitPoolReplySeen == true && jitPoolRequestRegion == nil }
 
     /// The session summary line BCD writes when a session ends, or when the app goes to the background ("[session] length=1234s play=1180s
     /// frames=71234 avg=58.7 low1=41.2 ..." in BCDSessionCore.swift): the whole numbers of the newest one in the log. A replay and the log
@@ -423,6 +443,12 @@ final class AutoTuneLogScanner {
     /// Whether a signal's first line is already in `evidence` (a count that starts again does not add a second line).
     private var evidenced: [Bool]
     private var carry: [UInt8] = []
+    /// madeira-bcd (2026-11-20): system32 programs Wine failed to start for want of their file (see `mSystem32StartFail`) whose
+    /// NtTerminateProcess(exit_code=0xc0000135) and "child exited with code -1073741515" lines are still to come and do not count.
+    private var missingProgramTerminates = 0
+    private var missingProgramChildExits = 0
+    private var qwaveImportThreads: Set<UInt32> = []
+    private var shortAudioStreams: Set<UInt64> = []
 
     init(signals: [AutoTuneSignal], pairFilter: Bool = true) {
         usePairs = pairFilter
@@ -537,12 +563,24 @@ final class AutoTuneLogScanner {
         // 177 archive logs with such a block were scored by it (Cult of the Lamb 4DR32H "hung" from the previous run's GPU errors; Mina
         // the Hollower W6PACT matched metal-texture-double-release through it).
         if Self.find(l, Self.mPrevTail) != nil { return }
+        // madeira-bcd (2026-11-19): the "[prev-end]" line after that tail (BCDSessionCore.endLine) quotes the previous run's last
+        // "[freeze] alive t+", footprint and session lines, so it is that run's too. A session that exited after 6 s was scored "ran"
+        // at stage 5 from the previous run's "alive t+1502s", so no early-exit rule could match.
+        if Self.find(l, Self.mPrevEnd) != nil { return }
         // Night round 2026-11-11 (agents G10 S2, G1 note on 778A58): the sender's own words ("[user-comment] ..." lines at the top of a sent log,
         // LogUploadCore.commentLines) are a person's text, never the game's: Alan Wake 778A58's comment quoted a shader message and matched
         // dxmt-d3d9-vs-ps-interface ("FIX-FAILED") although the log has no such failure. The app's own live log never has these lines.
         if l.count >= Self.mUserComment.count, Self.mUserComment.indices.allSatisfy({ l[$0] == Self.mUserComment[$0] }) { return }
-        if !sinceLaunch.isEmpty, Self.find(l, Self.mLibraryLaunch) != nil {
+        if Self.find(l, Self.mLibraryLaunch) != nil {
             for i in sinceLaunch { counts[i] = 0 }
+            facts.jitPoolRequestRegion = nil
+            facts.jitPoolReplySeen = nil
+            facts.fault32BitPC = false
+            facts.largestWOWFreeVAMB = nil
+            qwaveImportThreads.removeAll(keepingCapacity: true)
+            facts.qwaveLoaderFailed = false
+            shortAudioStreams.removeAll(keepingCapacity: true)
+            facts.repeatedShortAudioPasses = nil
         }
         let filtered = usePairs
         if filtered {
@@ -673,6 +711,14 @@ final class AutoTuneLogScanner {
     }
 
     private static let mBuild = Array("[build] v0.1.".utf8)
+    private static let mAudioPacingStream = Array("[ios_audio] ml1230 pacing stream=0x".utf8)
+    private static let mAudioWritePercent = Array(" s (".utf8)
+    private static let mAudioShort = Array("; device short ".utf8)
+    private static let mAudioShortPassCount = Array(" ms in ".utf8)
+    private static let mAudioPassCount = Array(" of ".utf8)
+    private static let mAudioLargestPass = Array("(largest pass ".utf8)
+    private static let mAudioRing = Array(" frames); ring ".utf8)
+    private static let mAudioRingMaximum: [UInt8] = [0x2e, 0x2e]
     private static let mDevice = Array("[device] model=".utf8)
     private static let mRam = Array(" ram=".utf8)
     private static let mLaunch = Array("[device] launch:".utf8)
@@ -709,6 +755,14 @@ final class AutoTuneLogScanner {
     private static let mXpLine = Array("[xp] ".utf8)
     private static let mFpMB = Array(" fpMB=".utf8)
     private static let mPrevTail = Array("[prev-tail]".utf8)
+    private static let mPrevEnd = Array("[prev-end]".utf8)
+    /// madeira-bcd (2026-11-20): Wine starting a system32 program the bundle does not ship, `wine: failed to start
+    /// L"C:\\windows\\system32\\winemenubuilder.exe": c0000135` (build/wine-i386/build.sh leaves winemenubuilder out: there is no host
+    /// desktop). Shell32 starts it by itself (`winemenubuilder.exe -a`), also after the game's first frame.
+    private static let mSystem32StartFail = Array("wine: failed to start L\"C:\\\\windows\\\\system32\\\\".utf8)
+    private static let mStartFailNoFile = Array("\": c0000135".utf8)
+    private static let mExitNoFile = Array("exit_code=0xc0000135)".utf8)
+    private static let mChildExitNoFile = Array("child exited with code -1073741515".utf8)
     /// "[user-comment] " as bytes, not as an Array("...".utf8) literal: tools/autotune-fixture.py keeps every line a literal matches, and a
     /// sender's comment must never reach a fixture because of this marker.
     private static let mUserComment: [UInt8] = [0x5B, 0x75, 0x73, 0x65, 0x72, 0x2D, 0x63, 0x6F, 0x6D, 0x6D, 0x65, 0x6E, 0x74, 0x5D, 0x20]
@@ -727,11 +781,18 @@ final class AutoTuneLogScanner {
     private static let mExitReport = Array("[exit-report] status=0x".utf8)
     private static let mClosedBeforePicture = Array("[exit-report] the game closed by itself before it showed a picture".utf8)
     private static let mUnhandled = Array("Unhandled exception".utf8)
+    private static let mWinePageFault = Array("wine: Unhandled page fault on ".utf8)
+    private static let mFaultPC = Array(" at address ".utf8)
+    private static let mWOWFreeVARefusal = Array("[wow-window] refused: map too small (".utf8)
+    private static let mWOWFreeVAUnits = Array(" MB free VA; a window needs 4096 MB plus ".utf8)
     private static let mRootFrame = Array("ACCEPTING terminal root frame".utf8)
     /// madeira-bcd (round 626): Metal's own assertion (an API misuse it does not survive, e.g. "Command encoder released without
     /// endEncoding" after BCD ended a faulted encode thread) and the abort trap the app took after it.
     private static let mMetalAssertion = Array("failed assertion `".utf8)
     private static let mTaskExcBreakpoint = Array("[task-exc] BREAKPOINT #".utf8)
+    /// madeira-bcd (build 1006, SILENT HILL f 1NGHAM/B5J5QK/WWZFFK, Witcher 2 57G029/JABVXB): a native host thread
+    /// (Metal completion queue or DXMT encode thread) faulted fatally and terminated Madeira before [session] printed.
+    private static let mNativeThreadDecline = Array("NATIVE-THREAD DECLINE".utf8)
     private static let mRuntimeError = Array("Runtime error!".utf8)
     /// madeira-bcd (round 624, Gal*Gun 2 B2B7BR): an Unreal Engine 4 program's own crash window ("The UE4-<project> Game has crashed and
     /// will close"), shown when the program crashed; the session had no exit status and was scored "ran".
@@ -756,6 +817,7 @@ final class AutoTuneLogScanner {
     private static let mWowRwxPlainUnset = Array("[wow-rwx] ml1279 MADEIRA_WOW_RWX_PLAIN=(unset)".utf8)
     private static let mUnityCrashHandler32 = Array("UnityCrashHandler32.exe".utf8)
     private static let mBcCensusTotal = Array("[bc-census] ml653   TOTAL logical BC bytes = ".utf8)
+    private static let mJITPoolRequest = Array("[jit-pool] request ".utf8)
     private static let mJitDebuggerUnanswered = Array("[jit-debugger] the pool request was not answered".utf8)
     private static let mJitPoolFailed = Array("JIT pool allocation FAILED".utf8)
     private static let mLaunchView = Array("[launch-view] dismissed reason=".utf8)
@@ -773,6 +835,8 @@ final class AutoTuneLogScanner {
     /// madeira-bcd (round 626, agent P S3): a native plugin's import that was not found (the log doubles each backslash), and the
     /// program's own exit with code 1 after it (pluginImportMissing).
     private static let mImportDllLibrary = Array("err:module:import_dll Library ".utf8)
+    private static let mLoaderImport = Array("err:module:loader_init Importing dlls for".utf8)
+    private static let mLoaderImportFailed = Array("failed, status c0000135".utf8)
     private static let mPluginsDir = Array("\\\\Plugins\\\\".utf8)
     private static let mNotFoundEnd = Array(") not found".utf8)
     private static let mExitOne = Array("NtTerminateProcess(handle=0xffffffffffffffff, exit_code=0x1)".utf8)
@@ -817,8 +881,33 @@ final class AutoTuneLogScanner {
     private static let errorWords = ["error", "Error", "ERROR", "could not", "Could not", "Could Not", "failed", "Failed",
                                      "not supported", "unable", "Unable", "cannot", "Cannot", "Fatal", "fatal"].map { Array($0.utf8) }
 
+    /// Modified by BCD (2026-12-02): distinguish sustained short passes on one audio stream
+    /// from occasional short passes in otherwise healthy pacing windows.
+    private func observeAudioPacing(_ line: UnsafeRawBufferPointer, stream: UInt64) {
+        typealias S = AutoTuneLogScanner
+        guard let at = S.find(line, S.mAudioShort) else { return }
+        let device = UnsafeRawBufferPointer(rebasing: line[at...])
+        guard let short = S.number(device, after: S.mAudioShortPassCount),
+              let passes = S.number(device, after: S.mAudioPassCount),
+              let largest = S.number(device, after: S.mAudioLargestPass),
+              let ringAt = S.find(device, S.mAudioRing),
+              let padding = S.number(UnsafeRawBufferPointer(rebasing: device[ringAt...]), after: S.mAudioRingMaximum),
+              let written = S.number(line, after: S.mAudioWritePercent),
+              passes >= 100, short <= passes, short * 10 >= passes * 9,
+              padding > 0, padding < largest, written >= 25 else {
+            shortAudioStreams.remove(stream)
+            return
+        }
+        if shortAudioStreams.contains(stream) { facts.repeatedShortAudioPasses = true }
+        else if shortAudioStreams.count < 64 { shortAudioStreams.insert(stream) }
+    }
+
     private func markers(_ l: UnsafeRawBufferPointer) {
         typealias S = AutoTuneLogScanner
+        if facts.repeatedShortAudioPasses != true,
+           let stream = S.number(l, after: S.mAudioPacingStream, hex: true) {
+            observeAudioPacing(l, stream: stream)
+        }
         if S.find(l, S.mSession) != nil {
             facts.sessionPartial = S.find(l, S.mSessionPartial) != nil
             facts.sessionAverageFPS = S.number(l, after: S.mSessionAverage).map { Int($0) }
@@ -907,8 +996,22 @@ final class AutoTuneLogScanner {
         if S.find(l, S.mUnhandled) != nil || S.find(l, S.mRootFrame) != nil {
             if !facts.cleanMainExit { facts.unhandled += 1 } else if facts.childrenPending { facts.childUnhandled += 1 }
         }
+        if !facts.fault32BitPC, S.find(l, S.mWinePageFault) != nil,
+           let address = S.find(l, S.mFaultPC) {
+            // kernelbase prints ExceptionAddress with %p, padded to the faulting process's pointer width.
+            let start = address + S.mFaultPC.count
+            let end = start + 8
+            facts.fault32BitPC = l.count > end && l[end] == 0x20 && l[start..<end].allSatisfy {
+                (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0)
+            }
+        }
+        if S.find(l, S.mWOWFreeVAUnits) != nil,
+           let free = S.number(l, after: S.mWOWFreeVARefusal).flatMap(Int.init(exactly:)) {
+            facts.largestWOWFreeVAMB = max(facts.largestWOWFreeVAMB ?? 0, free)
+        }
         if !facts.metalAssertion, S.find(l, S.mMetalAssertion) != nil { facts.metalAssertion = true }
         else if facts.metalAssertion, facts.unhandled == 0, S.find(l, S.mTaskExcBreakpoint) != nil { facts.unhandled = 1 }
+        if !facts.cleanMainExit, S.find(l, S.mNativeThreadDecline) != nil { facts.unhandled += 1 }
         if S.find(l, S.mRuntimeError) != nil || S.find(l, S.mUE4Crash) != nil { facts.runtimeErrorDialog = true }
         if S.find(l, S.mSteamNotFound) != nil { facts.steamNotFound = true }
         if S.find(l, S.mLauncherError) != nil { facts.launcherErrors += 1 }
@@ -928,6 +1031,22 @@ final class AutoTuneLogScanner {
         if !facts.cleanMainExit, S.find(l, S.mWineFatal) != nil { facts.errorExits += 1; facts.lastErrorExitAfterFrame = facts.frameSeen }
         if !facts.pluginImportMissing, S.find(l, S.mImportDllLibrary) != nil, S.find(l, S.mPluginsDir) != nil, S.find(l, S.mNotFoundEnd) != nil {
             facts.pluginImportMissing = true
+        }
+        if !facts.qwaveLoaderFailed {
+            // The Discord plug-in's missing qwave can be harmless. Attribute a loader failure
+            // only to the thread that actually reported that missing import.
+            if let at = S.find(l, S.mImportDllLibrary), at > 0, l[at - 1] == 0x3a,
+               S.find(l, S.mNotFoundEnd) != nil,
+               let tid = UInt32(String(decoding: l[..<(at - 1)], as: UTF8.self), radix: 16),
+               String(decoding: l[(at + S.mImportDllLibrary.count)...].prefix(10), as: UTF8.self)
+                 .lowercased().hasPrefix("qwave.dll ") {
+                qwaveImportThreads.insert(tid)
+            } else if !qwaveImportThreads.isEmpty, let at = S.find(l, S.mLoaderImport), at > 0, l[at - 1] == 0x3a,
+                      S.find(l, S.mLoaderImportFailed) != nil,
+                      let tid = UInt32(String(decoding: l[..<(at - 1)], as: UTF8.self), radix: 16),
+                      qwaveImportThreads.contains(tid) {
+                facts.qwaveLoaderFailed = true
+            }
         }
         if facts.pluginImportMissing, !facts.cleanMainExit, S.find(l, S.mExitOne) != nil {
             facts.errorExits += 1; facts.lastErrorExitAfterFrame = facts.frameSeen
@@ -949,6 +1068,22 @@ final class AutoTuneLogScanner {
         if !facts.wowRwxPlainUnset, S.find(l, S.mWowRwxPlainUnset) != nil { facts.wowRwxPlainUnset = true }
         if !facts.unityCrashHandler32, S.find(l, S.mUnityCrashHandler32) != nil { facts.unityCrashHandler32 = true }
         if let v = S.number(l, after: S.mBcCensusTotal), v > 0 { facts.bcCensusKB = Int(min(v, 1 << 40)) }
+        // madeira-bcd 2026-11-29 (FRBZJT): distinguish an answered request and a later stop during mapping.
+        // A reply to A cannot settle a later request for B.
+        if let marker = S.find(l, S.mJITPoolRequest) {
+            let start = marker + S.mJITPoolRequest.count
+            let fields = String(decoding: l[start...], as: UTF8.self).split(separator: " ", maxSplits: 1)
+            if fields.count == 2 {
+                let region = fields[0]
+                if region.hasSuffix(":"), fields[1].hasPrefix("size=") {
+                    facts.jitPoolRequestRegion = String(region.dropLast())
+                } else if fields[1].hasPrefix("answered after "),
+                          facts.jitPoolRequestRegion == nil || facts.jitPoolRequestRegion == String(region) {
+                    facts.jitPoolRequestRegion = nil
+                    facts.jitPoolReplySeen = true
+                }
+            }
+        }
         if !facts.jitDebuggerUnanswered, S.find(l, S.mJitDebuggerUnanswered) != nil { facts.jitDebuggerUnanswered = true }
         if !facts.jitPoolFailed, S.find(l, S.mJitPoolFailed) != nil { facts.jitPoolFailed = true }
         if !facts.steamClientCrashSeen, S.find(l, S.mSteamErrorReporterGate) != nil { facts.steamClientCrashSeen = true }
@@ -961,7 +1096,19 @@ final class AutoTuneLogScanner {
         }
         if S.find(l, S.mLaunchView) != nil, S.find(l, S.mCoverByPresent) != nil { facts.frameSeen = true }
         if S.find(l, S.mDeviceError) != nil { facts.gpuErrors += 1 }
-        if (S.find(l, S.mTerminate) != nil && (S.find(l, S.mErrorCode) != nil || S.find(l, S.mWarningCode) != nil))
+        // madeira-bcd (2026-11-20): a system32 program Wine could not start because the bundle has no file for it is not the game failing.
+        // Its pseudo-process ends with NtTerminateProcess(exit_code=0xc0000135) and "child exited with code -1073741515" (0xc0000135):
+        // after the first frame those two scored a session that played 105 s and went to the background "crashed" instead of "ran".
+        // One of each per such start; any other error exit, and a c0000135 the game's own start or a DLL gives, still count.
+        if S.find(l, S.mSystem32StartFail) != nil, S.find(l, S.mStartFailNoFile) != nil {
+            missingProgramTerminates += 1
+            missingProgramChildExits += 1
+        }
+        if missingProgramTerminates > 0, S.find(l, S.mTerminate) != nil, S.find(l, S.mExitNoFile) != nil {
+            missingProgramTerminates -= 1
+        } else if missingProgramChildExits > 0, S.find(l, S.mChildExitNoFile) != nil {
+            missingProgramChildExits -= 1
+        } else if (S.find(l, S.mTerminate) != nil && (S.find(l, S.mErrorCode) != nil || S.find(l, S.mWarningCode) != nil))
             || S.find(l, S.mChildNegative) != nil || S.find(l, S.mInitFailed) != nil
             || S.find(l, S.mObjCException) != nil || S.find(l, S.mRedelivKill) != nil {
             if !facts.cleanMainExit { facts.errorExits += 1; facts.lastErrorExitAfterFrame = facts.frameSeen }
@@ -1070,8 +1217,12 @@ enum AutoTuneEngine {
         // madeira-bcd (round 630, agent O2 S6; N6EG31, X8FMD9): in a Dock session whose game window came up, an unhandled exception before
         // that window (the Dock's Steam client, not the game) is not the game's crash.
         let unhandledEff = f.gameWindowSeen ? f.unhandled - f.unhandledBeforeWindow : f.unhandled
+        // Round 707 (agent G1 S12; FINAL FANTASY TACTICS PJ43S9, build 686): a Dock session whose game showed an error box and whose frame
+        // counter stayed at 0 for the whole session failed at any stage: the player sat in "Graphics card is not supported" for 352 s, the
+        // clock raised the stage to 5 and the session was scored "ran, ok". A Dock game that drew frames keeps the old rule.
+        let dockBoxNoFrame = f.dock && f.presentsCounted == true && f.presentsLogged == 0 && !f.dialogs.isEmpty
         let crashedInLog = unhandledEff > 0 || f.runtimeErrorDialog || f.exitStatus != nil || errorExitsEff > 0
-            || (!f.dialogs.isEmpty && f.stage < 4) || (f.dock && f.steamNotFound && !f.dialogs.isEmpty) || launcherFailed
+            || (!f.dialogs.isEmpty && f.stage < 4) || (f.dock && f.steamNotFound && !f.dialogs.isEmpty) || launcherFailed || dockBoxNoFrame
         // madeira-bcd (round 624, Kerbal Space Program 2G3Q3V): the game drew 3474 frames, then the Dock's counter stayed at that number for
         // 5 minutes while a thread waited for a FEX lock it owned; the player closed the frozen game, and "quit after playing" (and "ran") hid
         // the freeze from every rule. As it stood at the quit, when the player asked to quit.
@@ -1180,7 +1331,11 @@ enum AutoTuneEngine {
         }
         // The app's crash status of a run whose Wine process ended with code 0 is a leftover thread's (cleanMainExit).
         let crashStatus = f.cleanMainExit ? nil : end.crashStatus
-        if !end.sawProcess && crashStatus == nil { return "inconclusive" }
+        // Round 707 (agent S1 S16; Spider-Man Remastered 2137MG, TEKKEN 7 WAD42Z, Battlefield 4 A2BNBC): the debugger answered the JIT pool
+        // request but every placement was refused ("BAD POOL ... The game is not started", "JIT pool allocation FAILED"): no Wine process ever
+        // ran, and the session was "inconclusive", so bad-pool-window-not-held (pool-window-cut = 1) could never act on the next start.
+        // That is the start's own failure: exited-early at stage 0. An unanswered request (the debugger left) stays inconclusive above.
+        if !end.sawProcess && crashStatus == nil { return f.jitPoolFailed && !f.jitDebuggerUnanswered ? "exited-early" : "inconclusive" }
         // madeira-bcd (round 624, R.E.P.O. AJ7RNE): a thread waited for a FEX lock forever ("[fexlock] STUCK write-wait") and the Dock's frame
         // counter stayed at 0 for 6.5 minutes, yet the stage the clock raises (5 after five minutes) scored the session "ran, ok" and auto-tune
         // tried nothing. Only with the Dock's counter (a game that draws without it keeps the old rule, round 580) and no crash evidence.
@@ -1225,6 +1380,10 @@ enum AutoTuneEngine {
         // 10 s or less after a few frames (32 frames, then the loading screen stayed for 100 s): "hung", not "ran". Of the 82 archive logs
         // alive 100 s or more with 15 s or less of play, only these two change.
         if f.stage <= 3, f.aliveSeconds >= 120, let play = f.sessionPlaySeconds, play <= 10, f.presentsLogged > 0 { return "hung" }
+        // Round 707 (agent A1 S12; VRChat MR0CR9, build 682): the app's own exit report says the game closed by itself before it showed a
+        // picture, and the session never reached the presenting stage: that is not a game that ran, however long the session lived around
+        // it (the Dock's Steam client starting took the two minutes; launch.exe died 1 s after it started). Scored "ran", no rule spoke.
+        if f.closedBeforePicture && f.stage < 3 { return "exited-early" }
         return f.stage >= 4 || (f.aliveSeconds >= 120 && !noFrameProof) ? "ran" : "exited-early"
     }
 
@@ -1256,7 +1415,15 @@ enum AutoTuneEngine {
                                memoryPct: memoryPct, freeDiskGB: f.freeDiskGB, swapCapHit: swapCapHit, bcCensusPct: bcCensusPct)
         var report = r
         if f.monoMissing && report.failed { report.monoMissing = true }
-        report.matched = rules.filter { matches($0, report: r, counts: scanner.counts, signals: signals) }
+        report.matched = rules.filter { rule in
+            if rule.unansweredJITPoolRequest == true && f.jitPoolRequestAnswered { return false }
+            if rule.requires32BitFaultPC == true && !f.fault32BitPC { return false }
+            if let minimum = rule.wowFreeVAMinMB, let free = f.largestWOWFreeVAMB, free < minimum { return false }
+            if rule.requiresObservedFrames == true && r.presents == 0 && (f.sessionPlaySeconds ?? 0) == 0 { return false }
+            if rule.requiresQwaveLoaderThread == true && !f.qwaveLoaderFailed { return false }
+            if rule.requiresRepeatedShortAudioPasses == true && f.repeatedShortAudioPasses != true { return false }
+            return matches(rule, report: r, counts: scanner.counts, signals: signals)
+        }
             .sorted { ($0.priority, $0.id) < ($1.priority, $1.id) }
             .map(\.id)
         // madeira-bcd (round 580): a run that did not get far, with no crash, no quit and no sign of any known failure, whose log ends
@@ -1317,6 +1484,7 @@ enum AutoTuneEngine {
         if let hi = rule.ramMaxMB, (report.ramMB ?? Int.max) > hi { return false }
         if let lo = rule.minStage, report.stage < lo { return false }
         if let hi = rule.maxStage, report.stage > hi { return false }
+        if let lo = rule.minBuild, (report.build ?? 0) < lo { return false }
         if let hi = rule.maxBuild, let built = report.build, built > hi { return false }
         if let hi = rule.imageMaxMB, let image = report.jitImageFailMB, image > hi { return false }
         if let hi = rule.exeMaxMB, let exe = report.fixedExeMB, exe > hi { return false }
@@ -1332,7 +1500,12 @@ enum AutoTuneEngine {
 
     /// Did `now` get further than `best`? `tried`: the rule whose lines this session added.
     /// Rules whose line answers the game's own start-up check (round 669, LAD-1; better()).
-    static let passesOwnCheck: Set<String> = ["cpu-check-avx"]
+    static let passesOwnCheck: Set<String> = [
+        "cpu-check-avx",
+        "vcrt-arm64-marker",
+        "vcrt-arm64-marker-current",
+        "vcrt-arm64-marker-newest",
+    ]
 
     static func better(_ now: AutoTuneReport, than best: AutoTuneReport, tried: String? = nil) -> Bool {
         if now.played != best.played { return now.played }
@@ -1479,6 +1652,24 @@ struct AutoTuneState: Codable, Equatable {
         let have = Set(kept.filter { AutoTuneRules.key($0) == optinKey }.flatMap(optinNames).map { $0.lowercased() })
         return lines.filter { AutoTuneRules.key($0) == optinKey }.flatMap(optinNames).contains { !have.contains($0.lowercased()) }
     }
+    /// Round 707 (owner 2026-11-22, decision 3; NFS: Most Wanted 2012 XP5V1Y, FIFA 22): a list row that owns env.MADEIRA_OPTIN_DLLS kept every
+    /// rule that names one more DLL out ("a key of the recommended list"), so EADesktop's dxva2 never reached the EA rows. A rule whose only
+    /// key the list holds is that one, and that names a DLL the list's line lacks, adds its names to the list's: the attempt's line is the
+    /// list's names first, then the rule's (no name of the list is ever dropped). Nil: not such a rule.
+    static func optinOverList(_ lines: [String], keys: [String], listValues: [String: String]) -> [String]? {
+        guard let listed = listValues[optinKey], keys.filter({ listValues[$0] != nil }) == [optinKey] else { return nil }
+        let listLine = optinKey + " = " + listed
+        guard addsOptinNames(lines, to: [listLine]) else { return nil }
+        return lines.map { line in AutoTuneRules.key(line) == optinKey ? merge([listLine], [line]).first { AutoTuneRules.key($0) == optinKey } ?? line : line }
+    }
+    /// Round 707: a launch line that holds every name of the list's env.MADEIRA_OPTIN_DLLS and more (optinOverList) replaces the list's line in
+    /// the launch file's copy of the game's file, as a raised swap-mb does.
+    static func supersedesListOptin(_ line: String, listValue: String?) -> Bool {
+        guard AutoTuneRules.key(line) == optinKey, let listValue else { return false }
+        let have = Set(optinNames(line).map { $0.lowercased() })
+        let listed = Set(optinNames(optinKey + " = " + listValue).map { $0.lowercased() })
+        return listed.isSubset(of: have) && have.count > listed.count
+    }
     static func merge(_ kept: [String], _ add: [String]) -> [String] {
         let keys = Set(add.map(AutoTuneRules.key))
         var out = kept.filter { !keys.contains(AutoTuneRules.key($0)) }
@@ -1541,6 +1732,9 @@ extension AutoTuneEngine {
             // The user changed the game's settings: what follows is compared with a new baseline.
             s.fingerprint = fingerprint
             s.best = nil
+            // build 1006 (Beholder DEFSXY/J9GAXZ): a candidate queued before the settings changed never ran
+            // against this baseline, so remove it from s.tried instead of skipping it permanently.
+            if let unrun = s.candidateRule { s.tried.removeAll { $0 == unrun } }
             s.candidate = nil
             s.candidateRule = nil
             s.candidatePlayed = nil
@@ -1617,18 +1811,30 @@ extension AutoTuneEngine {
         }
         // The best match is a crash only a change in Madeira fixes: no line can help, so no
         // attempt (not even the unchanged retry) is spent on it.
-        if let rule = report.matched.lazy.compactMap({ id in rules.first { $0.id == id } }).first,
+        // build 1006 (Stellar Blade Demo PBQPQ6): a stale fixedIn rule (report.build >= fixedIn)
+        // that is not itself a memory-kill rule must not short-circuit a memory kill ("killed")
+        // to "known" when an actionable memory-kill recovery rule (e.g. swap-8gb-memory-kill-sure)
+        // also matched for the actual Jetsam kill.
+        let matchedRules = report.matched.compactMap { id in rules.first { $0.id == id } }
+        if let rule = matchedRules.first,
            rule.fixedIn != nil || rule.noFix == true {
-            s.status = "known"
-            s.known = rule.id
-            s.knownReason = rule.reason
-            s.knownLeadText = rule.lead
-            s.knownFixedIn = rule.fixedIn
-            s.knownNoFix = rule.noFix == true ? true : nil
-            s.knownBuild = report.build
-            s.candidate = nil
-            s.candidateRule = nil
-            return s
+            let staleKillWithRecovery = report.outcome == "killed"
+                && rule.noFix != true
+                && !(rule.outcomes?.contains("killed") ?? false)
+                && rule.fixedIn.flatMap { fixed in report.build.map { $0 >= fixed } } == true
+                && matchedRules.contains { $0.fixedIn == nil && $0.noFix != true && !$0.lines.isEmpty && ($0.outcomes?.contains("killed") ?? false) }
+            if !staleKillWithRecovery {
+                s.status = "known"
+                s.known = rule.id
+                s.knownReason = rule.reason
+                s.knownLeadText = rule.lead
+                s.knownFixedIn = rule.fixedIn
+                s.knownNoFix = rule.noFix == true ? true : nil
+                s.knownBuild = report.build
+                s.candidate = nil
+                s.candidateRule = nil
+                return s
+            }
         }
         if s.decided >= maxAttempts {
             s.status = "gave-up"
@@ -1706,7 +1912,11 @@ extension AutoTuneEngine {
                     }
                     if !changes { return skip("the recommended list has its lines") }
                 } else if keys.contains(where: { listValues[$0] != nil }) {
-                    return skip("a key of the recommended list")   // any other rule or verdict: the list's keys are the user's, as before
+                    // Round 707 (owner 2026-11-22): a rule that only adds DLL names to the list's env.MADEIRA_OPTIN_DLLS (optinOverList) may.
+                    guard let union = AutoTuneState.optinOverList(partialLines ?? rule.lines, keys: keys, listValues: listValues) else {
+                        return skip("a key of the recommended list")   // any other rule or verdict: the list's keys are the user's, as before
+                    }
+                    partialLines = union
                 }
             }
             // An upgrade raises what auto-tune kept; anything else adds only new keys.

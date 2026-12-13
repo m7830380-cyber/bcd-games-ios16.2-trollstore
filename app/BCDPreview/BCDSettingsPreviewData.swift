@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright 2026 thebcd69 (BCD)
 // BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+// Portions copyright 2026 sky9662: touch acceleration from bcd-games #72, GPL-3.0-only, adapted by BCD on 2026-12-02.
 // Portions copyright 2026 Russell Barton: code taken from https://github.com/thebcd69/bcd-games (pull request #46 by rbarton124)
 // under GPL-3.0-or-later with the Madeira Converter Exception and modified for BCD in November 2026. See THIRD-PARTY-NOTICES.md.
+// Modified by BCD on 2026-12-03 to match the About screen’s notice height.
 
 import Foundation
 import SwiftUI
@@ -92,6 +94,10 @@ extension BCDSettingsBackends {
     @Published private(set) var pointer = BCDPointerMode.touch
     @Published private(set) var touchSpeed = 2.0
     @Published private(set) var lookSpeed = 2.0
+    @Published private(set) var trackpadAcceleration = false
+    @Published private(set) var lookAcceleration = false
+    @Published private(set) var relativeCursor = "off"
+    @Published private(set) var disableLookScroll = false
     @Published private(set) var mouseSpeed = 1.0
     @Published private(set) var rightStickMouse = false
     @Published private(set) var controllers = true
@@ -132,6 +138,10 @@ extension BCDSettingsBackends {
     func setPointer(_ mode: BCDPointerMode) { pointer = mode }
     func setTouchSpeed(_ value: Double) { touchSpeed = value }
     func setLookSpeed(_ value: Double) { lookSpeed = value }
+    func setTrackpadAcceleration(_ on: Bool) { trackpadAcceleration = on }
+    func setLookAcceleration(_ on: Bool) { lookAcceleration = on }
+    func setRelativeCursor(_ mode: String) { relativeCursor = mode }
+    func setDisableLookScroll(_ on: Bool) { disableLookScroll = on }
     func setMouseSpeed(_ value: Double) { mouseSpeed = value }
     func setRightStickMouse(_ on: Bool) { rightStickMouse = on }
     func setControllers(_ on: Bool) { controllers = on }
@@ -303,6 +313,8 @@ extension BCDSettingsBackends {
 }
 
 @MainActor final class BCDPreviewDeveloper: BCDDeveloperBackend {
+    @Published private(set) var movableDesktopIcons = false
+    func setMovableDesktopIcons(_ on: Bool) { movableDesktopIcons = on }
     func startDesktop() { print("[preview] start the Windows desktop") }
     func logTail() -> String {
         (1...120).map { "[sample] line \($0) of BCD's log" }.joined(separator: "\n")
@@ -337,6 +349,8 @@ extension BCDSettingsBackends {
     let sent = [BCDSentLog(code: "K7Q2-9XPA", name: "war3.exe-2026-10-16_22-24-07.txt", date: BCDPreviewLogs.now - 150_000)]
     @Published private(set) var sending = false
     @Published private(set) var sendStatus: String?
+    @Published private(set) var liveLogState = BCDLiveLogState.off
+    @Published private(set) var liveLogPreferences = BCDLiveLogPreferences()
     @Published private(set) var extendedLogging = false
     @Published private(set) var perfTrace = false   // round 604
     @Published private var diagnostics: Set<BCDDiagnostic> = []
@@ -346,6 +360,19 @@ extension BCDSettingsBackends {
     func send(_ log: BCDLogFile, comment: String) { sendStatus = "Sent. Code: P3MV-77KD (sample)" + (comment.isEmpty ? "" : ", with your comment") }
     func copy(_ code: String) {}
     func exportable() -> [URL] { [] }
+    func setLiveLogAccess(_ on: Bool) {
+        var endpoint = URLComponents()
+        endpoint.scheme = "http"
+        endpoint.host = "iphone.local"
+        endpoint.port = Int(liveLogPreferences.port)
+        endpoint.path = "/api/log"
+        liveLogState = on ? .sharing(endpoint.url!) : .off
+    }
+    func setLiveLogPort(_ port: UInt16) {
+        liveLogPreferences.port = port
+        if liveLogState.isOn { setLiveLogAccess(true) }
+    }
+    func setLiveLogHistoryMB(_ count: Int) { liveLogPreferences.historyMB = count }
     func setExtendedLogging(_ on: Bool) { extendedLogging = on }
     func setPerfTrace(_ on: Bool) { perfTrace = on }
     func diagnostic(_ item: BCDDiagnostic) -> Bool { diagnostics.contains(item) }
@@ -434,12 +461,19 @@ extension BCDSettingsBackends {
     ]
     let categories = ["App & front end", "Controllers", "Debugging / logs", "Direct3D 12", "Direct3D 9/10/11 (DXMT)",
                       "Windows, display & input", "x86 emulation (FEX)"]
-    var catalogKeys: Set<String> { Set(entries.map(\.key)) }
-    @Published private(set) var values: [String: String] = ["env.MADEIRA_XINPUT": "1", "fence-chain": "6", "env.FEX_TSOENABLED": "1"]
+    var catalogKeys: Set<String> { Set(entries.map(\.key)).union(["pool"]) }
+    @Published private(set) var values: [String: String] = ["env.MADEIRA_XINPUT": "1", "fence-chain": "6", "env.FEX_TSOENABLED": "1", "pool": "640"]
     @Published private(set) var changed = false
     func set(_ key: String, _ value: String?) {
         values[key] = (value?.isEmpty ?? true) ? nil : value
         changed = true
+    }
+    func resetToDefaults() -> Int {
+        let before = values.count
+        values = values.filter { $0.key == "pool" }
+        let count = before - values.count
+        if count > 0 { changed = true }
+        return count
     }
     func refresh() {}
 }
@@ -494,6 +528,7 @@ private struct BCDPreviewCredits: View {
             }
             Text("BCD and Madeira are built on Wine, FEX-Emu, DXMT by Feifan He (3Shain) with the Direct3D 9 frontend by David Acevedo (dacevedo12), rpmalloc by Mattias Jansson, StikDebug, StikJIT and idevice. Thank you to everyone who contributes to these projects.\n\nBCD is free software under the GNU General Public License, version 3, with additional terms for BCD's own files (LICENSE-BCD.md), and comes with NO WARRANTY. The licence: gnu.org/licenses/gpl-3.0. The source: github.com/thebcd69/bcd-games.")
                 .font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

@@ -1,0 +1,14 @@
+{
+ "dialogs": [],
+ "end": {
+  "killed": false
+ },
+ "matched": [
+  "native-program-name-dangling-pointer"
+ ],
+ "next": [],
+ "note": "Build 724 native crash: libc read an expired guest stack pointer as the app process name.",
+ "outcome": "crashed",
+ "stage": 4,
+ "status": "known"
+}

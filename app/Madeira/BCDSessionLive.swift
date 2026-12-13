@@ -78,6 +78,11 @@ struct BCDSessionLiveLayer: View {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.refresh() }
             .store(in: &watchers)
+        // Round 707 (G1-S15): the menu's quit row becomes "End the game now" 45 s after a Close that did nothing; a menu that is open shows it at once.
+        model.$forceEnd.dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.hud.menu?.changed() }
+            .store(in: &watchers)
     }
 
     func appeared() {
@@ -405,11 +410,16 @@ struct BCDSessionLiveLayer: View {
 
     init() {
         padMode = BCDLivePadMode.mode(of: LibraryModel.shared.activeEntry)
+        // Refresh this menu if an opted-in sample completes while the menu is open.
+        if BCDPerfTraceLive.shared.activePerformanceGameID != nil {
+            BCDPerfTraceLive.shared.performanceStatusChanged = { [weak self] in self?.menu?.changed() }
+        }
         // An upload's progress shows while the menu is open.
         steam.$cloudQuit.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.menu?.changed() }.store(in: &watchers)
     }
 
     func dispose() {
+        BCDPerfTraceLive.shared.performanceStatusChanged = nil
         BCDMenuMore.menuClosed()   // madeira-bcd (round 604): the Windows and Task Manager pages stop their timers
         DockFriendsMenu.menuClosed()   // madeira-bcd (Steam Friends): the Friends page's timer stops
         pageShown(nil)
@@ -469,6 +479,29 @@ struct BCDSessionLiveLayer: View {
                                                answers: [.init(id: "quit", title: DesktopExitRules.menuAnswer, destructive: true)])),
             ]))
             return out
+        }
+        // Round 707 (G1-S15; Hollow Knight DEQCHZ): a game that ignored Close for 45 s (LibraryModel.watchForceEnd, SessionForceEnd.swift).
+        switch model.forceEnd {
+        case .offered:
+            out.append(BCDMenuSection(id: "quit", rows: [
+                BCDMenuRow(id: "quit", title: SessionForceEnd.menuTitle, detail: SessionForceEnd.menuDetail, symbol: "xmark.octagon",
+                           kind: .action(destructive: true),
+                           confirm: BCDConfirm(title: SessionForceEnd.confirmTitle, message: SessionForceEnd.confirmMessage,
+                                               answers: [.init(id: "force", title: SessionForceEnd.answerTitle, destructive: true)])),
+            ]))
+            return out
+        case .ending:
+            out.append(BCDMenuSection(id: "quit", rows: [
+                BCDMenuRow(id: "quit.ending", title: SessionForceEnd.endingWords, symbol: "hourglass", kind: .note(.soft)),
+            ]))
+            return out
+        case .stuck:
+            out.append(BCDMenuSection(id: "quit", rows: [
+                BCDMenuRow(id: "quit.stuck", title: SessionForceEnd.stuckWords, symbol: "exclamationmark.triangle.fill", kind: .note(.warm)),
+            ]))
+            return out
+        case .none:
+            break
         }
         out.append(BCDMenuSection(id: "quit", rows: [
             BCDMenuRow(id: "quit", title: BCDDuoFeatures.active && model.activeEntry?.desktop == true ? "Close Windows" : "Quit game", detail: "Progress you haven't saved is lost.", symbol: "stop.circle",
@@ -596,11 +629,23 @@ struct BCDSessionLiveLayer: View {
 
         let pointer = input.touchMode ? "touch" : (input.relative ? "relative" : "absolute")
         let speed = input.relative ? input.sensRel : input.sensAbs
-        out.append(BCDMenuSection(id: "pointer", title: "Mouse & pointer", rows: [
+        var pointerRows: [BCDMenuRow] = [
             BCDMenuRow(id: "pointer", title: "A finger on the game", detail: BCDLiveMenuWords.pointer(pointer),
                        kind: .choice(BCDLiveMenuWords.pointers, selected: pointer)),
             BCDMenuRow(id: "speed", title: "Touch speed", kind: .slider(speed, 0.1...8, step: 0.1, text: String(format: "%.1f×", speed))),
-        ]))
+        ]
+        if input.relative {
+            pointerRows.append(BCDMenuRow(id: "rel.cursor", title: "Mouse-look cursor",
+                                          detail: "Show the cursor in Mouse-look (Off, Auto, or Always).",
+                                          kind: .choice([BCDChoice(id: "off", title: "Off"),
+                                                         BCDChoice(id: "auto", title: "Auto"),
+                                                         BCDChoice(id: "always", title: "Always")],
+                                                        selected: input.relativeCursor.rawValue)))
+            pointerRows.append(BCDMenuRow(id: "look.noscroll", title: "Disable two-finger scroll",
+                                          detail: "Prevents accidental scroll-wheel input from a second finger while aiming.",
+                                          kind: .toggle(input.disableLookScroll)))
+        }
+        out.append(BCDMenuSection(id: "pointer", title: "Mouse & pointer", rows: pointerRows))
         return out
     }
 
@@ -727,6 +772,7 @@ struct BCDSessionLiveLayer: View {
         if BCDHUDMenu.owns(row) { return applyHUD(BCDHUDMenu.toggle(row, on, BCDHUDState.shared.setup)) }
         switch row {
         case "shot.photos": BCDScreenshotLive.toPhotos = on
+        case "look.noscroll": input.disableLookScroll = on
         case "eco":
             eco = on
             madeira_set_eco(on ? 1 : 0)
@@ -753,6 +799,8 @@ struct BCDSessionLiveLayer: View {
             input.touchMode = value == "touch"
             input.relative = value == "relative"
             fputs("[frontend-pointer] mode=\(value)\n", stderr)
+        case "rel.cursor":
+            input.relativeCursor = InputSettings.RelativeCursorMode(rawValue: value) ?? .off
         case "gpu.sync":
             guard let mode = Int(value) else { return }
             fenceMode = mode
@@ -786,6 +834,7 @@ struct BCDSessionLiveLayer: View {
         if BCDHUDMenu.owns(row) { return applyHUD(BCDHUDMenu.answer(row, answer, BCDHUDState.shared.setup)) }
         switch (row, answer) {
         case ("quit", "quit"): model.requestQuit()
+        case ("quit", "force"): model.endGameNow()   // round 707 (G1-S15): offered only after a Close that did nothing for 45 s
         case ("cloud.replace", "replace"): uploadAndClose(replace: true)
         default: break
         }
@@ -903,7 +952,11 @@ struct BCDSessionLiveLayer: View {
                 pick("arrows", "Arrow keys", .joystickArrows),
             ]))
         } else {
-            sections.append(BCDMenuSection(id: "mouse", title: "Mouse", rows: [pick("left", "Left click", .mouseLeft), pick("right", "Right click", .mouseRight)]))
+            sections.append(BCDMenuSection(id: "mouse", title: "Mouse", rows: [
+                pick("left", "Left click", .mouseLeft), pick("right", "Right click", .mouseRight),
+                pick("middle", "Middle click", .mouseMiddle), pick("wheel.up", "Scroll up", .wheelUp),
+                pick("wheel.down", "Scroll down", .wheelDown),
+            ]))
             sections.append(BCDMenuSection(id: "letters", title: "Letters", rows: keys((0x41...0x5A).map { (String(UnicodeScalar(UInt8($0))), Int32($0)) })))
             sections.append(BCDMenuSection(id: "numbers", title: "Numbers", rows: keys((0x30...0x39).map { (String(UnicodeScalar(UInt8($0))), Int32($0)) })))
             sections.append(BCDMenuSection(id: "function", title: "Function keys", rows: keys((0...11).map { ("F\($0 + 1)", Int32(0x70 + $0)) })))
@@ -945,6 +998,9 @@ struct BCDSessionLiveLayer: View {
         case "none", "nothing": action = ControlAction.none
         case "left": action = .mouseLeft
         case "right": action = .mouseRight
+        case "middle": action = .mouseMiddle
+        case "wheel.up": action = .wheelUp
+        case "wheel.down": action = .wheelDown
         case "wasd": action = .joystickWASD
         case "arrows": action = .joystickArrows
         case "keyboard": action = .keyboardToggle
@@ -961,6 +1017,9 @@ struct BCDSessionLiveLayer: View {
         case .none: return input == "RS" ? "The mouse" : "Nothing"
         case .mouseLeft: return "Left click"
         case .mouseRight: return "Right click"
+        case .mouseMiddle: return "Middle click"
+        case .wheelUp: return "Scroll up"
+        case .wheelDown: return "Scroll down"
         case .joystickWASD: return "WASD"
         case .joystickArrows: return "Arrow keys"
         case .keyboardToggle: return "Show the keyboard"
@@ -1337,6 +1396,15 @@ struct BCDDeskSessionMenu: View {
                                kind: .choice(BCDLiveMenuWords.pointers, selected: pointer)),
                     BCDMenuRow(id: "sens.abs", title: "Touch speed", kind: .slider(input.sensAbs, 0.1...8, step: 0.1, text: String(format: "%.2f", input.sensAbs))),
                     BCDMenuRow(id: "sens.rel", title: "Mouse-look speed", kind: .slider(input.sensRel, 0.1...8, step: 0.1, text: String(format: "%.2f", input.sensRel))),
+                    BCDMenuRow(id: "rel.cursor", title: "Mouse-look cursor",
+                               detail: "Show the cursor in Mouse-look (Off, Auto, or Always).",
+                               kind: .choice([BCDChoice(id: "off", title: "Off"),
+                                              BCDChoice(id: "auto", title: "Auto"),
+                                              BCDChoice(id: "always", title: "Always")],
+                                             selected: input.relativeCursor.rawValue)),
+                    BCDMenuRow(id: "look.noscroll", title: "Disable two-finger scroll in Mouse-look",
+                               detail: "Prevents accidental scroll-wheel input from a second finger while aiming.",
+                               kind: .toggle(input.disableLookScroll)),
                 ]),
             ]
         case .tools:
@@ -1392,6 +1460,7 @@ struct BCDDeskSessionMenu: View {
     func toggle(_ row: String, _ on: Bool) {
         switch row {
         case "overlay": session.showPerformance = on
+        case "look.noscroll": input.disableLookScroll = on
         case "eco":
             eco = on
             madeira_set_eco(on ? 1 : 0)
@@ -1411,6 +1480,8 @@ struct BCDDeskSessionMenu: View {
             DisplayFit.current = next
         case "pointer":
             input.mode = value == "touch" ? .touch : value == "relative" ? .relative : .absolute
+        case "rel.cursor":
+            input.relativeCursor = InputSettings.RelativeCursorMode(rawValue: value) ?? .off
         case "gpu.sync":
             guard let mode = Int(value) else { return }
             fence = mode
@@ -1449,7 +1520,7 @@ struct BCDDeskSessionMenu: View {
 
     static func show(title: String) {
         guard window == nil else { return }
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scenes = UIApplication.shared.bcdAppScenes
         guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return }
         let w = UIWindow(windowScene: scene)
         // Above the touch-controls window (+101) and the joystick pad (+100).

@@ -7,7 +7,7 @@
 <p align="center">
   <b>Windows games on iPhone and iPad.</b><br>
   A fast, controller-friendly launcher with Steam, GOG and Epic Games built in.<br>
-  <sub>Alpha: early development, before beta. Many games run, many do not yet.</sub>
+  <sub>Beta. Game compatibility varies by title and device.</sub>
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-alpha-orange" alt="Alpha">
+  <img src="https://img.shields.io/badge/status-beta-blue" alt="Beta">
   <img src="https://img.shields.io/badge/iOS-18%2B-blue" alt="iOS 18+">
   <img src="https://img.shields.io/badge/license-GPL--3.0-green" alt="GPL-3.0">
   <img src="https://img.shields.io/badge/graphics-Metal-lightgrey" alt="Metal">
@@ -33,6 +33,13 @@
   <tr>
     <td><img src="assets/readme/accounts.jpg" alt="Accounts"></td>
     <td><img src="assets/readme/controllers.jpg" alt="Controllers"></td>
+  </tr>
+  <tr>
+    <td><img src="assets/readme/arcade-home.jpg" alt="Arcade Playroom in dark mode"></td>
+    <td><img src="assets/readme/arcade-library.jpg" alt="Arcade Library gallery in dark mode"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="assets/readme/arcade-home-light.jpg" alt="Arcade Playroom in light mode" width="50%"></td>
   </tr>
 </table>
 
@@ -130,10 +137,9 @@ Also running: Warcraft II: Battle.net Edition. Work in progress: Ratchet & Clank
 
 ### Seen running in testers' logs and reports
 
-These games reached gameplay and were played for several minutes in the logs testers sent with
-Send Log, or were reported running on the BCD Discord (the device and frame rate are given where
-the report had them). None of them was played from start to finish, and results depend on the
-device, the iOS version and the settings.
+These games reached gameplay in BCD tests, in logs players sent, or in reports on BCD Discord.
+Results depend on the device, the iOS version and the settings. Open a game’s **Compatibility**
+page and choose **Refresh community list** to see reviewed results by device and build.
 
 - Aliens versus Predator Classic 2000 (M5 iPad Pro: keyboard and mouse)
 - Ancestors: The Humankind Odyssey
@@ -150,6 +156,8 @@ device, the iOS version and the settings.
 - Cleared Hot
 - Counter-Strike: Source (iPhone 14 Pro)
 - Dark Souls II: Scholar of the First Sin
+- Dark Souls III (freezes during combat)
+- Dead Island 2 (missing textures)
 - Dead Rising
 - Dead Space (2008)
 - DELTARUNE
@@ -171,6 +179,7 @@ device, the iOS version and the settings.
 - Kingdom Hearts III (M5 iPad Pro: highest settings, mostly 60 FPS)
 - Left 4 Dead 2 (iPad Air M2: medium settings, online play works)
 - Marie's Room
+- Marvel's Spider-Man 2 (low frame rate and stuttering)
 - Marvel's Spider-Man Remastered (iPad Air M3: 23-30 FPS, flickering)
 - Megabonk
 - METAL GEAR SOLID: Peace Walker - Master Collection Version
@@ -180,6 +189,7 @@ device, the iOS version and the settings.
 - MiSide
 - Moonlighter
 - Need for Speed: The Run (iPhone 17 Pro Max)
+- Need for Speed: Underground 2 (low frame rate during races)
 - NieR:Automata (M5 iPad Pro: lowest settings, 1728x1192, 40-60 FPS)
 - No, I'm not a Human (iPad Air M2)
 - Outlast (iPhone 17 Pro: about 45 FPS)
@@ -188,16 +198,21 @@ device, the iOS version and the settings.
 - PEAK (iPad Air M3: low settings, about 30 FPS)
 - Pizza Tower
 - PlateUp! (M1 iPad: 40 FPS)
+- The Plucky Squire (may close when reloading a checkpoint)
 - POSTAL 2 (iPhone 15)
+- Prototype (video playback can appear green)
 - Requiem: Avenging Angel (iPad M5)
 - Rise of the Tomb Raider (iPhone 17 Pro Max)
+- Risk of Rain Returns
 - Satisfactory (M1 iPad)
 - Schedule I (M5 iPad Pro)
+- Sekiro: Shadows Die Twice (low frame rate; crashes reported during combat)
 - Shadow of the Tomb Raider (M4 iPad Pro)
 - Silent Hunter III (M5 iPad Pro)
 - Slay the Spire 2
 - Sleeping Dogs: Definitive Edition (iPhone 15 Pro Max: 15-30 FPS)
 - Sonic Mania
+- South Park: The Stick of Truth
 - System Shock 2 (M5 iPad Pro: keyboard and mouse)
 - Timberborn
 - Tomb Raider (2013)
@@ -282,7 +297,10 @@ respective owners; BCD is not affiliated with or endorsed by them.
 
 **Madeira**, which BCD is a fork of, by Will Faust ([willfaust](https://github.com/willfaust)) and its contributors. BCD carries
 code from Madeira and from the people who contribute to it; every file, author and source is listed in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). From open pull requests to Madeira and to its Wine, FEX and DXMT forks, BCD also
+carries fixes by [Dragooon](https://github.com/Dragooon), [spenstars1](https://github.com/spenstars1),
+[wenze-allen](https://github.com/wenze-allen), [TimmyTurner51](https://github.com/TimmyTurner51),
+[samuaz](https://github.com/samuaz), [alantangok](https://github.com/alantangok) and [SirDank](https://github.com/SirDank).
 
 **Porthole** ([tylerkaska112/Porthole](https://github.com/tylerkaska112/Porthole)), another fork of Madeira, by The Porthole
 authors: BCD carries their code for frame generation with Lossless Scaling, live MetalFX upscaling, floating sticks and touch
@@ -292,7 +310,8 @@ layouts, the Amazon Games store and more, listed file by file in THIRD-PARTY-NOT
 [le0-VV](https://github.com/le0-VV), [rtmtree](https://github.com/rtmtree), [vancez](https://github.com/vancez),
 [creeper4004](https://github.com/creeper4004), [iqui27](https://github.com/iqui27), [Taala2](https://github.com/Taala2),
 [pauloec](https://github.com/pauloec), [rbarton124](https://github.com/rbarton124), [bogsen](https://github.com/bogsen),
-[RageMC](https://github.com/RageMC), [netheritenee](https://www.reddit.com/user/netheritenee) and [SeeTheBridges](https://github.com/SeeTheBridges).
+[RageMC](https://github.com/RageMC), [noralstat](https://github.com/noralstat), [sky9662](https://github.com/sky9662),
+[netheritenee](https://www.reddit.com/user/netheritenee) and [SeeTheBridges](https://github.com/SeeTheBridges).
 
 **The projects underneath:** [Wine](https://www.winehq.org), [FEX-Emu](https://github.com/FEX-Emu/FEX),
 [DXMT](https://github.com/3Shain/dxmt) by Feifan He (3Shain) with the Direct3D 9 frontend by
@@ -300,6 +319,6 @@ David Acevedo (dacevedo12), rpmalloc by Mattias Jansson, StikDebug, StikJIT, ide
 FreeType, and every library listed in THIRD-PARTY-NOTICES.md. Thank you to everyone who
 works on them.
 
-**BCD** by thebcd69, with the AltStore and SideStore source by **le0-VV** ([le0-VV](https://github.com/le0-VV)).
+**BCD** by thebcd69, with the AltStore and SideStore source, live logs over Wi-Fi and the LiveContainer 3.8.14 helper fix by **le0-VV** ([le0-VV](https://github.com/le0-VV)).
 
 **The app icon** by **Mila** (mudcatpot on Discord). Thank you!

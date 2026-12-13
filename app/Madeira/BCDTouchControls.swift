@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright 2026 thebcd69 (BCD)
 // BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+// Portions copyright 2026 sky9662: multiselect and alignment guides in the touch-control editor, from thebcd69/bcd-games pull request #69
 // Portions copyright 2026 creeper4004: colour profiles and Settings > Appearance, from thebcd69/bcd-games pull request #27; GPL-3.0-only, modified for BCD in November 2026. See THIRD-PARTY-NOTICES.md.
 
 import SwiftUI
@@ -47,12 +48,30 @@ extension BCDTouchInput {
                             landed: @escaping (CGSize?) -> Void) -> AnyView {
         padSurface(control: control, name: name, changed: changed)
     }
+
+    /// build 1006 (Discord #ideas #1): floating stick surface with optional Roblox-style center follow.
+    func floatingPadSurface(control: UUID, name: String, diameter: CGFloat, follow: Bool,
+                            changed: @escaping (CGSize, Bool) -> Void, landed: @escaping (CGSize?) -> Void) -> AnyView {
+        floatingPadSurface(control: control, name: name, diameter: diameter, changed: changed, landed: landed)
+    }
 }
 
 /// The editor's hands on the layout.
 @MainActor protocol BCDTouchArranging: AnyObject {
     func select(_ id: UUID?)
+    func selectMany(_ ids: Set<UUID>)
+    func beginDrag(_ id: UUID)
+    func drag(_ id: UUID, delta: CGSize, screen: CGSize)
+    func endDrag(_ id: UUID, moved: Bool)
     func move(_ id: UUID, x: Double, y: Double)
+}
+
+extension BCDTouchArranging {
+    /// Keeps third-party and preview adapters compatible with single selection.
+    func selectMany(_ ids: Set<UUID>) { select(ids.count == 1 ? ids.first : nil) }
+    func beginDrag(_ id: UUID) { select(id) }
+    func drag(_ id: UUID, delta: CGSize, screen: CGSize) {}
+    func endDrag(_ id: UUID, moved: Bool) { if !moved { select(id) } }
 }
 
 // MARK: - Colours
@@ -93,42 +112,123 @@ struct BCDTouchLayer: View {
     var opacity = 1.0
     var editing = false
     var selected: UUID? = nil
+    var selectedIDs: Set<UUID> = []
+    var alignmentX: CGFloat? = nil
+    var alignmentY: CGFloat? = nil
     let input: BCDTouchInput
     var arranging: BCDTouchArranging? = nil
     /// How the controls look (round 604, BCDTouchLook.swift); BCD's own unless the player chose another.
     var look = BCDTouchLook()
     /// madeira-bcd (Porthole port, item 9): floating sticks (BCDTouchFeel.floatingSticks, the in-game menu's touch settings; off by default).
     var floatingSticks = false
+    @State private var marquee: CGRect?
+
+    private func controlFrame(_ item: BCDTouchItem) -> CGRect {
+        let diameter = BCDTouchGeometry.diameter(scale: item.scale, layoutScale: layoutScale)
+        let size = BCDTouchGeometry.size(item.shape, diameter: diameter)
+        return CGRect(x: CGFloat(item.x) * screen.width - size.width / 2,
+                      y: CGFloat(item.y) * screen.height - size.height / 2,
+                      width: size.width, height: size.height)
+    }
+
+    private var emptySpaceSelection: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard editing else { return }
+                let a = value.startLocation, b = value.location
+                guard hypot(b.x - a.x, b.y - a.y) > 5 else { return }
+                marquee = CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                                 width: abs(b.x - a.x), height: abs(b.y - a.y))
+            }
+            .onEnded { _ in
+                guard editing, let arranging else { marquee = nil; return }
+                if let rect = marquee {
+                    arranging.selectMany(Set(items.filter { controlFrame($0).intersects(rect) }.map(\.id)))
+                } else { arranging.select(nil) }
+                marquee = nil
+            }
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             if editing, let arranging {
-                // A tap on empty space puts the selected control down.
+                // Drag from empty canvas to marquee-select, tap empty space to deselect.
                 Color.clear
                     .contentShape(Rectangle())
-                    .onTapGesture { arranging.select(nil) }
+                    .gesture(emptySpaceSelection)
             }
             if floatingSticks && !editing {
                 // The controller sticks first, under every other control: a control in a stick's zone keeps its own touches.
-                ForEach(items.filter(\.action.isControllerStick)) { item in
+                ForEach(items.filter { $0.action.isControllerStick || $0.ownZone != nil }) { item in
                     BCDTouchFloatingStick(item: item, screen: screen, layoutScale: layoutScale, opacity: opacity, input: input, look: look)
                         .equatable()
                 }
-                ForEach(items.filter { !$0.action.isControllerStick }) { item in
+                ForEach(items.filter { !$0.action.isControllerStick }.filter { $0.ownZone == nil }) { item in
+                    BCDTouchControl(item: item, screen: screen, layoutScale: layoutScale, opacity: opacity,
+                                    editing: editing, selected: false, input: input, arranging: arranging, look: look)
+                        .equatable()
+                }
+            } else if !editing && items.contains(where: { $0.ownZone != nil }) {
+                ForEach(items.filter { $0.ownZone != nil }) { item in
+                    BCDTouchFloatingStick(item: item, screen: screen, layoutScale: layoutScale, opacity: opacity, input: input, look: look)
+                        .equatable()
+                }
+                ForEach(items.filter { $0.ownZone == nil }) { item in
                     BCDTouchControl(item: item, screen: screen, layoutScale: layoutScale, opacity: opacity,
                                     editing: editing, selected: false, input: input, arranging: arranging, look: look)
                         .equatable()
                 }
             } else {
+                if editing {
+                    ForEach(items.filter { $0.ownZone != nil }) { item in
+                        if let z = item.ownZone {
+                            let home = CGPoint(x: CGFloat(item.x) * screen.width, y: CGFloat(item.y) * screen.height)
+                            let rect = BCDFloatingStick.customZone(center: home, w: CGFloat(z.w), h: CGFloat(z.h),
+                                                                   ox: CGFloat(z.ox), oy: CGFloat(z.oy), screen: screen)
+                            let isSel = selected == item.id || selectedIDs.contains(item.id)
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill((isSel ? BCDTouchPalette.selected : BCDTouchPalette.rim).opacity(isSel ? 0.10 : 0.05))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .stroke((isSel ? BCDTouchPalette.selected : BCDTouchPalette.rim).opacity(isSel ? 0.85 : 0.45),
+                                                style: StrokeStyle(lineWidth: isSel ? 1.5 : 1, dash: [6, 4]))
+                                )
+                                .frame(width: rect.width, height: rect.height)
+                                .position(x: rect.midX, y: rect.midY)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
                 ForEach(items) { item in
                     BCDTouchControl(item: item, screen: screen, layoutScale: layoutScale, opacity: opacity,
-                                    editing: editing, selected: editing && selected == item.id,
+                                    editing: editing, selected: editing && (selected == item.id || selectedIDs.contains(item.id)),
                                     input: input, arranging: arranging, look: look)
                         .equatable()
                 }
             }
+            if editing, let x = alignmentX {
+                Rectangle().fill(BCDTouchPalette.selected.opacity(0.7))
+                    .frame(width: 1, height: screen.height)
+                    .position(x: x, y: screen.height / 2)
+                    .allowsHitTesting(false)
+            }
+            if editing, let y = alignmentY {
+                Rectangle().fill(BCDTouchPalette.selected.opacity(0.7))
+                    .frame(width: screen.width, height: 1)
+                    .position(x: screen.width / 2, y: y)
+                    .allowsHitTesting(false)
+            }
+            if editing, let rect = marquee {
+                Rectangle()
+                    .fill(BCDTouchPalette.selected.opacity(0.1))
+                    .overlay(Rectangle().stroke(BCDTouchPalette.selected.opacity(0.9), lineWidth: 1))
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+                    .allowsHitTesting(false)
+            }
         }
         .frame(width: screen.width, height: screen.height, alignment: .topLeading)
+        .onChange(of: editing) { _, isEditing in if !isEditing { marquee = nil } }
         .transaction { $0.animation = nil }
     }
 }
@@ -148,7 +248,8 @@ struct BCDTouchControl: View, Equatable {
     @State private var down = false
     @State private var direction = -1
     @State private var vector = CGSize.zero
-    @State private var dragBase: CGPoint?
+    @State private var dragStarted = false
+    @State private var dragMoved = false
 
     nonisolated static func == (a: BCDTouchControl, b: BCDTouchControl) -> Bool {
         a.item == b.item && a.screen == b.screen && a.layoutScale == b.layoutScale && a.opacity == b.opacity
@@ -168,7 +269,7 @@ struct BCDTouchControl: View, Equatable {
             .position(x: CGFloat(item.x) * screen.width, y: CGFloat(item.y) * screen.height)
             .gesture(editDrag, including: editing ? .all : .subviews)
             .onChange(of: editing) { _, _ in rest() }
-            .onChange(of: screen) { _, _ in rest() }
+            .onChange(of: screen) { old, new in if old != new { rest() } }
             .onChange(of: item.action) { _, _ in rest() }
             .onDisappear { rest() }
             .accessibilityElement()
@@ -196,20 +297,25 @@ struct BCDTouchControl: View, Equatable {
         vector = .zero
     }
 
-    /// Editing: touch a control to select it, drag it to move it.
+    /// A tap selects only this control. Dragging a member keeps its group selected.
     private var editDrag: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 guard editing, let arranging else { return }
-                arranging.select(item.id)
-                if item.locked { return }   // selected to unlock it, resize nothing, move nothing
-                if dragBase == nil { dragBase = CGPoint(x: item.x, y: item.y) }
-                let base = dragBase ?? .zero
-                arranging.move(item.id,
-                               x: BCDTouchGeometry.clampPlace(Double(base.x) + Double(value.translation.width / screen.width)),
-                               y: BCDTouchGeometry.clampPlace(Double(base.y) + Double(value.translation.height / screen.height)))
+                if !dragStarted {
+                    dragStarted = true
+                    arranging.beginDrag(item.id)
+                }
+                if item.locked { return }  // A locked control cannot move its group.
+                guard hypot(value.translation.width, value.translation.height) > 4 else { return }
+                dragMoved = true
+                arranging.drag(item.id, delta: value.translation, screen: screen)
             }
-            .onEnded { _ in dragBase = nil }
+            .onEnded { _ in
+                if editing { arranging?.endDrag(item.id, moved: dragMoved) }
+                dragStarted = false
+                dragMoved = false
+            }
     }
 }
 
@@ -225,6 +331,7 @@ struct BCDTouchFloatingStick: View, Equatable {
     let look: BCDTouchLook
 
     @State private var down = false
+    @State private var direction = -1
     @State private var vector = CGSize.zero
     @State private var landed: CGSize?
 
@@ -238,20 +345,39 @@ struct BCDTouchFloatingStick: View, Equatable {
     var body: some View {
         let size = BCDTouchGeometry.size(item.shape, diameter: Double(diameter))
         let home = CGPoint(x: CGFloat(item.x) * screen.width, y: CGFloat(item.y) * screen.height)
-        let zone = BCDFloatingStick.zone(of: CGRect(x: home.x - size.width / 2, y: home.y - size.height / 2, width: size.width, height: size.height))
+        let custom = item.ownZone
+        let zone: CGRect = if let z = custom {
+            BCDFloatingStick.customZone(center: home, w: CGFloat(z.w), h: CGFloat(z.h),
+                                        ox: CGFloat(z.ox), oy: CGFloat(z.oy), screen: screen)
+        } else {
+            BCDFloatingStick.zone(of: CGRect(x: home.x - size.width / 2, y: home.y - size.height / 2, width: size.width, height: size.height))
+        }
+        let follow = custom?.follow == true
+        let hideIdle = custom?.hideIdle == true
+        let faceCenter = landed.map { CGPoint(x: zone.midX + $0.width, y: zone.midY + $0.height) } ?? home
         ZStack(alignment: .topLeading) {
             if let name = item.action.padName {
-                input.floatingPadSurface(control: item.id, name: name, diameter: diameter, changed: { deflection, held in
+                input.floatingPadSurface(control: item.id, name: name, diameter: diameter, follow: follow, changed: { deflection, held in
                     vector = deflection
                     down = held
                 }, landed: { landed = $0 })
                 .frame(width: zone.width, height: zone.height)
                 .position(x: zone.midX, y: zone.midY)
+            } else if item.action.keyStick != nil {
+                BCDTouchKeySurface(action: item.action, diameter: Double(diameter), own: nil, input: input,
+                                   latches: false, floatDiameter: diameter, floatFollow: follow,
+                                   landed: { landed = $0 }) { held, toward in
+                    down = held
+                    direction = toward
+                }
+                .frame(width: zone.width, height: zone.height)
+                .position(x: zone.midX, y: zone.midY)
             }
-            BCDTouchFace(action: item.action, diameter: diameter, down: down, vector: vector, opacity: opacity)
+            BCDTouchFace(action: item.action, diameter: diameter, down: down, direction: direction, vector: vector,
+                         opacity: (hideIdle && !down) ? 0 : opacity)
                 .environment(\.bcdTouchLook, look)
                 .frame(width: size.width, height: size.height)
-                .position(x: home.x + (landed?.width ?? 0), y: home.y + (landed?.height ?? 0))
+                .position(x: faceCenter.x, y: faceCenter.y)
                 .allowsHitTesting(false)
         }
         .onChange(of: screen) { _, _ in rest() }
@@ -262,6 +388,7 @@ struct BCDTouchFloatingStick: View, Equatable {
 
     private func rest() {
         down = false
+        direction = -1
         vector = .zero
         landed = nil
     }
@@ -392,9 +519,21 @@ struct BCDTouchFace: View {
             text("–", box: box)
         case .key(let vk):
             text(BCDTouchNames.keyLabel(vk), box: box)
-        case .mouseLeft, .mouseRight:
-            BCDMouseGlyph(right: action == .mouseRight, color: labelColor)
+        case .mouseLeft, .mouseRight, .mouseMiddle:
+            BCDMouseGlyph(button: action == .mouseRight ? .right : (action == .mouseMiddle ? .middle : .left), color: labelColor)
                 .frame(width: box * 0.34, height: box * 0.5)
+        case .wheelUp:
+            VStack(spacing: 1) {
+                Image(systemName: "chevron.up").font(.system(size: max(8, box * 0.22), weight: .bold))
+                Image(systemName: "computermouse").font(.system(size: max(9, box * 0.24), weight: .semibold))
+            }
+            .foregroundStyle(labelColor)
+        case .wheelDown:
+            VStack(spacing: 1) {
+                Image(systemName: "computermouse").font(.system(size: max(9, box * 0.24), weight: .semibold))
+                Image(systemName: "chevron.down").font(.system(size: max(8, box * 0.22), weight: .bold))
+            }
+            .foregroundStyle(labelColor)
         case .keyboard:
             symbol("keyboard", 0.36)
         case .keyStick:
@@ -486,9 +625,13 @@ struct BCDTouchFace: View {
 }
 
 /// A mouse with its left or right button filled.
+/// build 1006 (Discord #ideas #2): also draws the middle wheel button.
 struct BCDMouseGlyph: View {
-    let right: Bool
+    enum Button { case left, middle, right }
+    let button: Button
     let color: Color
+    init(right: Bool, color: Color) { self.button = right ? .right : .left; self.color = color }
+    init(button: Button, color: Color) { self.button = button; self.color = color }
     var body: some View {
         GeometryReader { g in
             let w = g.size.width, h = g.size.height, split = h * 0.42
@@ -502,14 +645,22 @@ struct BCDMouseGlyph: View {
                     p.addLine(to: CGPoint(x: w, y: split))
                 }
                 .stroke(color, lineWidth: max(1, w * 0.08))
-                Path { p in
-                    // The pressed button: the top quarter on its side, inside the outline.
-                    let inset = w * 0.12
-                    let x0 = right ? w / 2 + w * 0.04 : inset, x1 = right ? w - inset : w / 2 - w * 0.04
-                    p.addRoundedRect(in: CGRect(x: x0, y: inset, width: x1 - x0, height: split - inset * 1.4),
-                                     cornerSize: CGSize(width: w * 0.12, height: w * 0.12))
+                if button == .middle {
+                    Capsule()
+                        .fill(color)
+                        .frame(width: max(3, w * 0.24), height: max(5, split * 0.62))
+                        .position(x: w / 2, y: split * 0.5)
+                } else {
+                    Path { p in
+                        // The pressed button: the top quarter on its side, inside the outline.
+                        let inset = w * 0.12
+                        let isRight = button == .right
+                        let x0 = isRight ? w / 2 + w * 0.04 : inset, x1 = isRight ? w - inset : w / 2 - w * 0.04
+                        p.addRoundedRect(in: CGRect(x: x0, y: inset, width: x1 - x0, height: split - inset * 1.4),
+                                         cornerSize: CGSize(width: w * 0.12, height: w * 0.12))
+                    }
+                    .fill(color)
                 }
-                .fill(color)
             }
         }
     }
@@ -550,12 +701,17 @@ struct BCDTouchKeySurface: UIViewRepresentable {
     let input: BCDTouchInput
     /// madeira-bcd (build 666, issue #45): it holds from one press to the next (BCDTouchItem.holds).
     var latches = false
+    /// build 1006 (Discord #ideas #1): floating key-stick support (WASD / Arrows with dynamic zone).
+    var floatDiameter: CGFloat? = nil
+    var floatFollow = false
+    var landed: ((CGSize?) -> Void)? = nil
     /// Pressed, and a key stick's direction.
     let changed: (Bool, Int) -> Void
 
     func makeUIView(context: Context) -> BCDTouchKeyView { BCDTouchKeyView() }
     func updateUIView(_ view: BCDTouchKeyView, context: Context) {
-        view.configure(action: action, diameter: diameter, own: own, input: input, latches: latches, changed: changed)
+        view.configure(action: action, diameter: diameter, own: own, input: input, latches: latches,
+                       floatDiameter: floatDiameter, floatFollow: floatFollow, landed: landed, changed: changed)
     }
     static func dismantleUIView(_ view: BCDTouchKeyView, coordinator: ()) { view.finish() }
 }
@@ -568,6 +724,9 @@ final class BCDTouchKeyView: UIView {
     private var start = CGPoint.zero
     private var diameter = 64.0
     private var own: BCDTouchShape?
+    private var floatDiameter: CGFloat?
+    private var floatFollow = false
+    private var landed: ((CGSize?) -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -580,10 +739,14 @@ final class BCDTouchKeyView: UIView {
     deinit { NotificationCenter.default.removeObserver(self) }
 
     func configure(action: BCDTouchAction, diameter: Double, own: BCDTouchShape?, input: BCDTouchInput, latches: Bool = false,
+                   floatDiameter: CGFloat? = nil, floatFollow: Bool = false, landed: ((CGSize?) -> Void)? = nil,
                    changed: @escaping (Bool, Int) -> Void) {
         self.diameter = diameter
         self.own = own
         self.input = input
+        self.floatDiameter = floatDiameter
+        self.floatFollow = floatFollow
+        self.landed = landed
         if let press {
             press.rebind(action)
             press.diameter = diameter
@@ -599,18 +762,31 @@ final class BCDTouchKeyView: UIView {
         }
     }
 
-    /// A circle of the control's diameter around its centre; the player's own shape, if it has one.
+    /// A circle of the control's diameter around its centre; the player's own shape, if it has one;
+    /// or the full dynamic zone when floating.
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if floatDiameter != nil { return bounds.contains(point) }
         let dx = Double(point.x - bounds.midX), dy = Double(point.y - bounds.midY)
         if let own { return BCDTouchGeometry.inside(CGPoint(x: dx, y: dy), own, diameter: diameter) }
         return (dx * dx + dy * dy).squareRoot() <= diameter / 2
+    }
+
+    private func field() -> CGRect? {
+        guard let w = window else { return nil }
+        return convert(w.bounds.inset(by: w.safeAreaInsets), from: w)
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard UIApplication.shared.applicationState == .active else { interrupted(); return }
         guard finger == nil, let touch = touches.first else { return }
         finger = ObjectIdentifier(touch)
-        start = touch.location(in: self)
+        if let d = floatDiameter {
+            let c = BCDFloatingStick.centre(touch: touch.location(in: self), diameter: d, field: field())
+            start = c
+            landed?(CGSize(width: c.x - bounds.midX, height: c.y - bounds.midY))
+        } else {
+            start = touch.location(in: self)
+        }
         press?.begin()
     }
 
@@ -618,21 +794,48 @@ final class BCDTouchKeyView: UIView {
         guard UIApplication.shared.applicationState == .active else { interrupted(); return }
         guard let finger, let touch = touches.first(where: { ObjectIdentifier($0) == finger }) else { return }
         let p = touch.location(in: self)
+        if floatFollow, let d = floatDiameter {
+            let radius = max(1, d * 0.35)
+            let next = BCDFloatingStick.followCentre(start: start, touch: p, radius: radius, diameter: d, field: field())
+            if next != start {
+                start = next
+                landed?(CGSize(width: next.x - bounds.midX, height: next.y - bounds.midY))
+            }
+        }
         press?.move(dx: Double(p.x - start.x), dy: Double(p.y - start.y))
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { lift(touches) }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { lift(touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { cancel(touches) }
 
     private func lift(_ touches: Set<UITouch>) {
         guard let finger, touches.contains(where: { ObjectIdentifier($0) == finger }) else { return }
         self.finger = nil
+        landed?(nil)
         press?.lift()   // build 666: a holding control stays down (BCDTouchPress.lift); every other one lets go, as before
+    }
+
+    private func cancel(_ touches: Set<UITouch>) {
+        guard let finger, touches.contains(where: { ObjectIdentifier($0) == finger }) else { return }
+        self.finger = nil
+        landed?(nil)
+        press?.cancel()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { finish() }
+        if window == nil { finish() } else {
+            // build 1006 (GC6A28): defuse SwiftUI ancestor gesture recognizers inside ControlsWindow so
+            // touchesBegan fires without ~0.12s recognizer delay.
+            var v = superview
+            while let s = v, !(s is UIWindow) {
+                for g in s.gestureRecognizers ?? [] {
+                    g.delaysTouchesBegan = false
+                    g.cancelsTouchesInView = false
+                }
+                v = s.superview
+            }
+        }
     }
 
     @objc private func interrupted() { finish() }
@@ -640,6 +843,7 @@ final class BCDTouchKeyView: UIView {
     /// Lets go of whatever this control holds.
     func finish() {
         finger = nil
+        landed?(nil)
         press?.end()
     }
 }

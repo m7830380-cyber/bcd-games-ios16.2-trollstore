@@ -787,6 +787,21 @@ final class HardwareInput: ObservableObject {
     /// MADEIRA_POINTER_AUTOLOCK=0: the pointer locks only on request, not
     /// while the program hides its cursor (see `AutoLock`).
     static let autoLockEnabled = lockEnabled && flag("MADEIRA_POINTER_AUTOLOCK", defaultOn: true)
+    /// Round 714 (agent G2 S13; ULTRAKILL YR16A5, feedback DJSMY8): iPadOS ends a lock BCD still asks for (Escape): treat it as the
+    /// user's release (Ctrl+Alt+P), or the mouse route stays blocked until an app switch. MADEIRA_POINTER_LOCK_END=0: the old behaviour.
+    static let lockEndRelease = lockEnabled && flag("MADEIRA_POINTER_LOCK_END", defaultOn: true)
+    /// Round 714 (agent A1 S10; feedback 9YXC9N): MADEIRA_RELATIVE_CURSOR=1: with Mouse-look as the finger mode, in a game
+    /// started directly, the program's own cursor is drawn where Wine has it while the program shows it (its menus) and
+    /// hidden while it hides it (play). A tap still does not click. Default off: Mouse-look draws no cursor, as before.
+    static let relativeCursorEnabled = directCursorEnabled && flag("MADEIRA_RELATIVE_CURSOR", defaultOn: false)
+    /// build 1006 (Discord #ideas #2a): dynamic Mouse-look cursor mode combining the UI setting
+    /// (InputSettings.shared.relativeCursor, default .off) with the legacy env.MADEIRA_RELATIVE_CURSOR=1 flag.
+    static var activeRelativeCursorMode: InputSettings.RelativeCursorMode {
+        guard directCursorEnabled else { return .off }
+        let ui = InputSettings.shared.relativeCursor
+        if ui != .off { return ui }
+        return relativeCursorEnabled ? .auto : .off
+    }
 
     /// Only `0` disables a default-on switch; only `1` enables a default-off one.
     private static func flag(_ name: String, defaultOn: Bool) -> Bool {
@@ -830,6 +845,12 @@ final class HardwareInput: ObservableObject {
     /// env.MADEIRA_KEY_REPEAT = 1 (madeira-bcd, 2026-10-18, opt-in): Windows'
     /// repeat for a held hardware-keyboard key (KeyRepeat).
     var keyRepeatEnabled: Bool { Self.sessionValue("MADEIRA_KEY_REPEAT") == "1" }
+
+    /// env.MADEIRA_POINTER_LOCK_ON_START = 1 (upstream Madeira #625, opt-in):
+    /// the game starts in relative mouse-look with automatic pointer lock, as
+    /// with the Relative toggle, without waiting for a hidden-cursor report.
+    /// For first-person games whose view must turn past the screen edges.
+    static var lockOnStart: Bool { Self.sessionValue("MADEIRA_POINTER_LOCK_ON_START") == "1" }
 
     /// Whether pointer lock can do anything on this device. `prefersPointerLocked`
     /// is an iPad mechanism; iPhone's on-screen cursor belongs to AssistiveTouch
@@ -1251,16 +1272,30 @@ final class HardwareInput: ObservableObject {
         let scene = MetalBackedView.keyboardTarget?.window?.windowScene
         let granted = scene?.pointerLockState?.isLocked ?? false
         if granted != lockGranted {
+            let wasGranted = lockGranted
             lockGranted = granted
             if granted { lockRefusalLogged = false }
             log("pointer lock \(granted ? "granted" : "ended") by iPadOS (requested=\(pointerLocked ? 1 : 0); "
                 + "\(Self.sceneShape(scene)))")
+            // Round 714 (agent G2 S13): a lock iPadOS gave and took back while BCD still asks for it and the app is in front. UIKit sent no
+            // hover while the pointer was pinned and the request stays up, so the route stayed blocked. An app switch ends the lock too:
+            // look again a moment later, when a deactivation has arrived.
+            if Self.lockEndRelease, wasGranted, !granted, pointerLocked, appActive, baseFocused {
+                lockRefusalLogged = true   // A previously granted lock ended with Escape.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self, self.pointerLocked, !self.lockGranted, self.appActive, self.baseFocused else { return }
+                    self.pointerOver = true
+                    if self.lockedByUs || self.followsPointer { self.autoLockSuppressed = true }
+                    self.userReleased = true
+                    self.setPointerLocked(false, byUs: false, why: "iPadOS ended the lock (Escape): released; it locks again when the program's cursor changes or on Ctrl+Alt+P")
+                }
+            }
         }
         if pointerLocked, !granted, !lockRefusalLogged,
            CACurrentMediaTime() - lockRequestedAt >= Self.lockAnswerWindow {
             lockRefusalLogged = true
-            log("pointer lock requested but not granted by iPadOS (\(Self.sceneShape(scene))): iPadOS locks only "
-                + "a full-screen scene. A program that hides its cursor and draws its own follows the pointer "
+            log("pointer lock requested but not granted by iPadOS (\(Self.sceneShape(scene))). Check whether "
+                + "iPadOS considers this scene full-screen. A program that hides its cursor and draws its own follows the pointer "
                 + "instead (env.MADEIRA_POINTER_FOLLOW=\(followMode.rawValue)); one that reads motion keeps "
                 + "relative moves")
         }
@@ -1791,7 +1826,9 @@ final class HardwareInput: ObservableObject {
     /// in the view, so the program's cursor lagged the pointer by the ratio of
     /// the two sizes and never reached the far edges.
     private func guestPoint(_ p: CGPoint, in view: UIView) -> (x: Int32, y: Int32) {
-        if Self.desktopMode {
+        // TV mode (BCDTVOutputLive.swift): the compositor is laid out on the external display, so a point on the device maps
+        // through the device-view fallback below instead of the compositor's own mapping.
+        if Self.desktopMode && !BCDTVOutputLive.pictureOnTV {
             let w = view.convert(p, to: nil)
             var px: Int32 = 0, py: Int32 = 0
             if winios_desktop_point_from_window(Double(w.x), Double(w.y), &px, &py) != 0 { return (px, py) }
@@ -1910,7 +1947,13 @@ final class HardwareInput: ObservableObject {
     // MARK: - route, drawn cursor and automatic lock
 
     private var cursorShownForRoute: Bool {
-        if InputSettings.shared.relative { return false }
+        if InputSettings.shared.relative {
+            if Self.desktopMode && Self.activeRelativeCursorMode != .off {
+                return cursorState.reports == 0 || cursorState.shown != 0 || Self.activeRelativeCursorMode == .always
+            }
+            return false
+        }
+        if Self.lockOnStart { return false }
         if Self.desktopMode { return cursorState.reports == 0 || cursorState.shown != 0 }
         return directCursorLive && cursorState.shown != 0
     }
@@ -1975,6 +2018,18 @@ final class HardwareInput: ObservableObject {
         updateTracking()
     }
 
+    /// build 1006 (Discord #ideas #2a): called when Settings or In-Game Menu changes Mouse-look cursor mode.
+    func relativeCursorSettingChanged() {
+        guard Self.enabled else { return }
+        DispatchQueue.main.async {
+            if InputSettings.shared.relative && Self.activeRelativeCursorMode == .always {
+                self.stickMoved()
+            }
+            self.updateRoute()
+            self.renderCursor()
+        }
+    }
+
     /// WiniosCursor.c: the program changed its cursor, or Wine's cursor moved
     /// while tracked; (madeira-bcd) or it warped or clipped its cursor, or the
     /// foreground program's mouse reader changed. Main thread.
@@ -2032,8 +2087,21 @@ final class HardwareInput: ObservableObject {
     /// rectangle (madeira-bcd), or where the driver reported it.
     private func renderCursor() {
         guard directCursorLive else { return }
-        let shown = cursorState.shown != 0 || (touchCursorActive && cursorState.reports == 0)
-        let visible = (mouseInUse || touchCursorActive) && mouseFocused && shown && !InputSettings.shared.relative
+        let rel = InputSettings.shared.relative
+        let relMode = Self.activeRelativeCursorMode
+        // build 1006 (Discord #ideas #2a):
+        //  - On iPad without a physical mouse connected, UIHoverGestureRecognizer never fires so mouseFocused stays false;
+        //    touch-driven cursor modes (touchCursorActive or Mouse-look touch swipe) use baseFocused when !mouseConnected.
+        //  - In Mouse-look: .off hides cursor (legacy default); .auto shows when Windows shows a cursor or never called SetCursor
+        //    (reports == 0 fallback arrow); .always shows cursor / fallback arrow unconditionally.
+        let focused = mouseFocused || (baseFocused && !mouseConnected && (touchCursorActive || (rel && relMode != .off)))
+        let shown: Bool
+        if rel {
+            shown = (relMode == .always) || (relMode == .auto && (cursorState.shown != 0 || cursorState.reports == 0))
+        } else {
+            shown = cursorState.shown != 0 || (touchCursorActive && cursorState.reports == 0)
+        }
+        let visible = (mouseInUse || touchCursorActive) && focused && shown && (!rel || relMode != .off)
         var pos = (x: cursorState.x, y: cursorState.y)   // screen pixels, where Windows has its cursor
         if let last = lastAbsolute {
             // madeira-bcd (build 646, [ptr-map]): lastAbsolute is in the picture's space; Wine clips in screen pixels. Unchanged
@@ -2059,7 +2127,7 @@ final class HardwareInput: ObservableObject {
         // madeira-bcd: env.MADEIRA_POINTER_FOLLOW = 1 gives the game's hidden
         // cursor the pointer's position instead of a lock.
         let wantsLock = followMode != .always
-        let relOptIn = InputSettings.shared.relative
+        let relOptIn = InputSettings.shared.relative || Self.lockOnStart
         let shown = !relOptIn && cursorState.shown != 0
         let hiddenFor = relOptIn ? AutoLock.hiddenDelay : (cursorState.reports == 0 || cursorHiddenSince == 0 ? 0 : now - cursorHiddenSince)
         let sinceReport = (Self.desktopMode || relOptIn) ? 0 : (lastReportAt == 0 ? .infinity : now - lastReportAt)
@@ -2411,8 +2479,7 @@ enum PointerLock {
     }
 
     private static func allWindows() -> [UIWindow] {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
+        UIApplication.shared.bcdAppScenes
             .flatMap { $0.windows }
     }
 

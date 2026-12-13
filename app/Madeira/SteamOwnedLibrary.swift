@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Jfishin, 125hz
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
+// Modified by BCD (thebcd69), 2026-12-03: preserve download order and manual pauses across a background expiration.
+// Modified by BCD (thebcd69), 2026-12-04: read-only achievements and an idle check for local mod imports.
 // Portions copyright 2026 NevesHenry: cdnRotationEnabled, taken from https://github.com/willfaust/Madeira (pull request #620, commit ffd0ae51), November 2026.
 // Modified by BCD (thebcd69), 2026-10-22: Steam DLC support (BCDSteamDLC/): `dlc`, and the DLC request a download carries
 // (`run`). A game nothing was chosen for, with no DLC installed, downloads as before.
@@ -201,6 +203,10 @@ struct SteamPlaytime: Codable, Equatable, Sendable {
     /// Madeira Dock holds the account: from before its sign-in transfer is
     /// written until its session ended (or its start failed).
     private(set) var heldForDock = false
+    /// Branch steam-client (2026-11-21, M1): a Steam for Windows session holds the account the same way: Valve's own client signs in
+    /// in its window, some time after the session began, and may stay signed in until it ends. From before that session starts until
+    /// it has ended (or its start failed); nothing else sets it.
+    private(set) var heldForDesktopClient = false
     private var closing: Task<Void, Never>?
 
     /// `close` logs the app's connection off and returns once its socket is
@@ -229,6 +235,16 @@ struct SteamPlaytime: Codable, Equatable, Sendable {
 
     /// Madeira Dock's session ended, or its start failed.
     func releaseDock() { heldForDock = false }
+
+    /// A Steam for Windows session is about to start: returns only once the app's connection is logged off and closed. Until
+    /// `releaseDesktopClient()` the connection stays closed whatever else happens.
+    func holdForDesktopClient() async {
+        heldForDesktopClient = true
+        await close().value
+    }
+
+    /// The Steam for Windows session ended, or its start failed.
+    func releaseDesktopClient() { heldForDesktopClient = false }
 
     /// Round 630 (agent A1 S17; Muv-Luv photonflowers PYVTE8, build 625): runs `work` and answers true when it ends within `seconds`,
     /// false when the time runs out first. Nothing is cancelled: the work goes on by itself either way.
@@ -262,10 +278,10 @@ struct SteamPlaytime: Codable, Equatable, Sendable {
         reopenConnection()
     }
 
-    /// Lets the app's connection back when no game session runs and Dock does
-    /// not hold the account. Returns whether it reopened.
+    /// Lets the app's connection back when no game session runs and neither Dock nor a
+    /// Steam for Windows session holds the account. Returns whether it reopened.
     @discardableResult func reopen(sessionRunning: Bool) -> Bool {
-        guard !open, !sessionRunning, !heldForDock else { return false }
+        guard !open, !sessionRunning, !heldForDock, !heldForDesktopClient else { return false }
         open = true
         closing = nil
         reopenConnection()
@@ -284,6 +300,9 @@ final class SteamOwnedLibrary: ObservableObject {
     static var enabled: Bool { MadeiraDock.enabled && SteamSignIn.flag("MADEIRA_STEAM_LIBRARY", default: true) }
 
     @Published private(set) var signedIn = false
+    /// Invalidates a visible achievements page on every account or session change.
+    @Published private(set) var achievementRevision: UInt64 = 0
+    var achievementBusy: Bool { inSession }
     @Published private(set) var owned: [SteamOwnedGame] = []
     @Published private(set) var refreshing = false
     @Published private(set) var libraryUpdated: Date?
@@ -303,7 +322,7 @@ final class SteamOwnedLibrary: ObservableObject {
     private var inSession = false
     private var resumeAfterSession = Set<Int>()
     /// Downloads paused because iOS ended Madeira's background time.
-    private var resumeAfterBackgroundIDs = Set<Int>()
+    private var resumeAfterBackgroundIDs: [Int] = []
 
     private let session = SteamSession()
     /// The app's connection is closed while a game session (or Madeira Dock) holds the account.
@@ -402,6 +421,7 @@ final class SteamOwnedLibrary: ObservableObject {
 
     /// Sign-in was stored or removed (SteamSignIn.didChange).
     private func signInChanged() {
+        achievementRevision &+= 1
         let now = SteamSignIn.isSignedIn
         guard now != signedIn || (now && Self.accountKey(SteamSignIn.accountName) != cachedAccount) else { return }
         signedIn = now
@@ -535,10 +555,14 @@ final class SteamOwnedLibrary: ObservableObject {
     /// `env.MADEIRA_STEAM_CLOUD_AUTO = 0`: compare only; nothing is copied
     /// either way without the user asking on the game's page.
     static var cloudAutomatic: Bool { SteamSignIn.flag("MADEIRA_STEAM_CLOUD_AUTO", default: true) }
-    /// `env.MADEIRA_STEAM_CLOUD_REMOTECACHE = 1`: after each comparison Valve's client's
-    /// remotecache.vdf is rewritten from the device (SteamRemoteCache). Off unless set: the file is
-    /// then left as the client wrote it, which is what every game BCD runs has seen so far.
-    static var cloudRemoteCache: Bool { SteamSignIn.flag("MADEIRA_STEAM_CLOUD_REMOTECACHE", default: false) }
+    enum CloudRemoteCacheMode: String { case off, whenMissing = "when-missing", always }
+    /// `env.MADEIRA_STEAM_CLOUD_REMOTECACHE`: Valve's client's remotecache.vdf, rewritten from the device after a comparison
+    /// (SteamRemoteCache). Unset: only when a save identical on the device and in the cloud is missing from the list, which is
+    /// when a game in a Dock session sees no saves (Isaac, Don't Starve). 0: never. 1: after every comparison.
+    static var cloudRemoteCacheMode: CloudRemoteCacheMode {
+        guard let value = SteamSignIn.setting("MADEIRA_STEAM_CLOUD_REMOTECACHE") else { return .whenMissing }
+        return value.trimmingCharacters(in: .whitespaces) == "0" ? .off : .always
+    }
 
     /// Steam Cloud state of the games checked in this app run, by App ID.
     @Published private(set) var cloud: [Int: SteamCloudState] = [:]
@@ -676,6 +700,11 @@ final class SteamOwnedLibrary: ObservableObject {
         hasActiveDownload || !cloudBusy.isEmpty || !deleting.isEmpty || cloud.values.contains { $0.phase == .checking }
             || !SteamWorkshopModel.shared.jobs.isEmpty   // BCD: a Workshop item downloading or being removed
     }
+    /// Cancelling a download can remove its row before the worker has stopped writing files.
+    var hasLocalModConflict: Bool {
+        inSession || active != nil || !queue.isEmpty || !cloudBusy.isEmpty || !deleting.isEmpty
+            || cloud.values.contains { $0.phase == .checking }
+    }
     /// BCD: a drive was removed in Settings: the downloads that were to go there forget it (their partial files stay on the drive),
     /// and a paused one that can no longer resume is dropped from the list.
     func forgetTargets(onDrive name: String) {
@@ -721,8 +750,17 @@ final class SteamOwnedLibrary: ObservableObject {
             let audit = result.0
             // Valve's client in a session shows the game only the files its list
             // names (SteamRemoteCache); not while that client runs.
-            if Self.cloudRemoteCache, !inSession, let written = SteamRemoteCache.write(appID: appID, audit: audit, paths: paths) {
-                SteamLog.event("[steam-cloud] app=\(appID) remotecache synced=\(written.synced) device-only=\(written.local) dropped=\(written.dropped) change=\(audit.changeNumber)")
+            // madeira-bcd (round 714, D1-S1): by default only when the list misses a save the device and the cloud both hold.
+            let cacheMode = Self.cloudRemoteCacheMode
+            if cacheMode != .off, !inSession, cacheMode == .always || SteamRemoteCache.listMisses(audit: audit, paths: paths),
+               let written = SteamRemoteCache.write(appID: appID, audit: audit, paths: paths) {
+                SteamLog.event("[steam-cloud] app=\(appID) remotecache synced=\(written.synced) device-only=\(written.local) dropped=\(written.dropped) change=\(audit.changeNumber) mode=\(cacheMode.rawValue)")
+            }
+            // madeira-bcd (round 714, D1-S1 (d)): counts only, no file names. Roots of cloud paths this prefix cannot map (a save made on another OS).
+            let census = SteamRemoteCache.census(audit: audit, paths: paths)
+            if census.device > 0 || !audit.unmapped.isEmpty {
+                let unmappedRoots = Set(audit.unmapped.compactMap { SteamCloudPaths.split($0).root }).sorted().joined(separator: ",")
+                SteamLog.event("[steam-cloud] app=\(appID) remotecache listed=\(census.listed) device=\(census.device) missing=\(census.missing) unmapped-roots=\(unmappedRoots.isEmpty ? "-" : unmappedRoots)")
             }
             let plan = SteamCloudPlan.make(audit: audit, baseline: baseline(appID))
             recordBaseline(appID, settled: plan.settled)
@@ -763,7 +801,16 @@ final class SteamOwnedLibrary: ObservableObject {
         defer { cloudBusy.remove(appID) }
         SteamLog.event("[steam-cloud] app=\(appID) choice=\(useCloud ? "cloud" : "device") files=\(state.conflicts.count)")
         if useCloud {
-            _ = await download(appID, state.conflicts)
+            // build 1006 (QueensDomain 5RENDZ): when the user explicitly chooses Cloud, also pull any cloudOnly
+            // saves previously suppressed by a `deleted:<sha>` mark so all cloud saves come down together.
+            var wanted = state.conflicts
+            let seen = Set(wanted.map(\.key))
+            let extra = state.audit.entries.filter { $0.kind == .cloudOnly && !seen.contains($0.key) }
+            if !extra.isEmpty {
+                SteamLog.event("[steam-cloud] app=\(appID) choice=cloud restoring deleted-marked cloud files=\(extra.count)")
+                wanted.append(contentsOf: extra)
+            }
+            _ = await download(appID, wanted)
         } else {
             // A save missing on this device stays missing; the cloud keeps its copy.
             let gone = state.conflicts.filter { $0.kind == .cloudOnly }
@@ -1072,6 +1119,7 @@ final class SteamOwnedLibrary: ObservableObject {
     func sessionChanged(active running: Bool) {
         guard Self.enabled, running != inSession else { return }
         if running {
+            achievementRevision &+= 1
             inSession = true
             if let current = active {
                 resumeAfterSession.insert(current.id)
@@ -1085,6 +1133,7 @@ final class SteamOwnedLibrary: ObservableObject {
         } else {
             // Madeira Dock may still hold the account (dockEnded() releases it).
             guard gate.reopen(sessionRunning: false) else { return }
+            achievementRevision &+= 1
             inSession = false
             let resume = resumeAfterSession.sorted()
             resumeAfterSession.removeAll()
@@ -1136,6 +1185,37 @@ final class SteamOwnedLibrary: ObservableObject {
         reconcileSession()
     }
 
+    /// Branch steam-client (2026-11-21, M1): before a Steam for Windows session starts (BCDSteamDesktopLive.preLaunch): downloads
+    /// stop, and the app's own connection logs off and its socket closes, as before a Dock start. Valve's client signs in by itself,
+    /// in its own window; nothing of BCD's sign-in is handed to it. The connection stays closed until `desktopClientEnded()` and the
+    /// end of the session. Each wait is held to `dockStepLimit`, as prepareDock's.
+    func prepareDesktopClient() async {
+        let running = active?.task
+        let begin = Date()
+        sessionChanged(active: true)
+        if let running {
+            if await SteamConnectionGate.endsWithin(seconds: Self.dockStepLimit, { await running.value }) {
+                SteamLog.event(String(format: "[steam-depot] prepareDesktopClient: the stopped download ended after %.1f s", Date().timeIntervalSince(begin)))
+            } else {
+                SteamLog.event("[steam-depot] prepareDesktopClient: the stopped download did not end in \(Int(Self.dockStepLimit)) s; going on")
+            }
+        }
+        let gate = self.gate
+        if await SteamConnectionGate.endsWithin(seconds: Self.dockStepLimit, { await gate.holdForDesktopClient() }) {
+            SteamLog.event("[steam-library] connection closed for Steam for Windows")
+        } else {
+            SteamLog.event("[steam-library] the connection's close did not end in \(Int(Self.dockStepLimit)) s; Steam for Windows goes on")
+        }
+    }
+
+    /// The Steam for Windows session ended, or its start failed (LibraryModel.finish, BCDSteamDesktopLive): the connection comes
+    /// back once no session runs.
+    func desktopClientEnded() {
+        guard gate.heldForDesktopClient else { return }
+        gate.releaseDesktopClient()
+        reconcileSession()
+    }
+
     /// Whether a Wine session runs in this app run (any interface).
     private var sessionRunning: Bool {
         LibraryModel.shared.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0
@@ -1165,15 +1245,27 @@ final class SteamOwnedLibrary: ObservableObject {
     /// when Madeira is active again (SteamDownloadBackground). Finished
     /// chunks are journaled, so nothing is lost.
     func pauseForBackground() {
-        if let current = active { resumeAfterBackgroundIDs.insert(current.id); current.task.cancel() }
-        for id in queue { resumeAfterBackgroundIDs.insert(id); downloads[id]?.state = .paused }
+        if let current = active, !current.task.isCancelled {
+            resumeAfterBackgroundIDs.append(current.id)
+            current.task.cancel()
+        }
+        resumeAfterBackgroundIDs.append(contentsOf: queue)
+        for id in queue { downloads[id]?.state = .paused }
         queue.removeAll()
         SteamLog.event("[steam-depot] paused for the background count=\(resumeAfterBackgroundIDs.count)")
     }
 
     func resumeAfterBackground() {
+        // install() ignores the current app ID until run() unwinds its cancelled task.
         guard !resumeAfterBackgroundIDs.isEmpty else { return }
-        let ids = resumeAfterBackgroundIDs.sorted()
+        if let current = active, current.task.isCancelled {
+            Task { @MainActor [weak self] in
+                await current.task.value
+                if UIApplication.shared.applicationState == .active { self?.resumeAfterBackground() }
+            }
+            return
+        }
+        let ids = resumeAfterBackgroundIDs
         resumeAfterBackgroundIDs.removeAll()
         for id in ids { install(id) }
         SteamLog.event("[steam-depot] resumed after the background count=\(ids.count)")
@@ -1186,6 +1278,34 @@ final class SteamOwnedLibrary: ObservableObject {
     func updateAvailable(appID: Int, installedBuild: Int?, installedBranch: String? = nil) -> Bool {
         guard let installedBuild, let game = game(appID) else { return false }
         return game.hasUpdate(installedBuild: installedBuild, installedBranch: installedBranch)
+    }
+
+    // MARK: Steam achievements (read-only)
+
+    /// Reads only while this app owns the connection. Never transfers a token
+    /// or lets a result from a previous account survive a sign-out.
+    func achievementRows(appID: UInt32, language: String) async throws -> [BCDAchievementWire.Row] {
+        guard Self.enabled, signedIn, !inSession, appID != 0 else { throw SteamError.disconnected }
+        try await session.ensureConnected()
+        let account = session.steamID
+        let revision = achievementRevision
+        guard Self.enabled, signedIn, !inSession, account != 0 else { throw SteamError.disconnected }
+        try Task.checkCancellation()
+        let schemaReply = try await session.callServiceMethodWithResult(
+            method: .getGameAchievements,
+            body: BCDAchievementWire.schemaRequest(appID: appID, language: language), timeout: 20)
+        guard Self.enabled, signedIn, !inSession, session.steamID == account, achievementRevision == revision else { throw SteamError.disconnected }
+        try Task.checkCancellation()
+        guard schemaReply.eresult == 1 else { throw SteamError.connectionFailed("Steam could not provide achievements.") }
+        let schema = try BCDAchievementWire.schema(schemaReply.body)
+        let userReply = try await session.callServiceMethodWithResult(
+            method: .getUserAchievements,
+            body: BCDAchievementWire.userRequest(steamID: account, appID: appID), timeout: 20)
+        guard Self.enabled, signedIn, !inSession, session.steamID == account, achievementRevision == revision else { throw SteamError.disconnected }
+        try Task.checkCancellation()
+        guard userReply.eresult == 1 else { return try BCDAchievementWire.rows(schema: schema, user: nil, appID: appID) }
+        let user = try BCDAchievementWire.user(userReply.body)
+        return try BCDAchievementWire.rows(schema: schema, user: user, appID: appID)
     }
 
     // MARK: Steam Workshop (BCDSteamWorkshop/)
@@ -1374,6 +1494,7 @@ final class SteamOwnedLibrary: ObservableObject {
     }
 
     func pause(_ appID: Int) {
+        resumeAfterBackgroundIDs.removeAll { $0 == appID }
         if let current = active, current.id == appID {
             current.task.cancel()
         } else if let index = queue.firstIndex(of: appID) {

@@ -84,20 +84,66 @@ enum AutoTune {
     static var markerURL: URL? { GameProfile.directory?.appendingPathComponent("autotune-session.json") }
     static var overrideURL: URL? { MadeiraConfig.documents?.appendingPathComponent("autotune-rules.json") }
 
+    private struct CachedState {
+        var exists: Bool
+        var sec: Int
+        var nsec: Int
+        var size: off_t
+        var state: AutoTuneState
+    }
+    private static let stateLock = NSLock()
+    private static var stateCache: [String: CachedState] = [:]
+
+    private static func fileStamp(_ path: String) -> (exists: Bool, sec: Int, nsec: Int, size: off_t) {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return (false, 0, 0, 0) }
+        return (true, Int(st.st_mtimespec.tv_sec), Int(st.st_mtimespec.tv_nsec), st.st_size)
+    }
+
     static func state(_ windowsPath: String) -> AutoTuneState {
-        guard let u = stateURL(windowsPath), let d = try? Data(contentsOf: u),
-              let s = try? JSONDecoder().decode(AutoTuneState.self, from: d) else { return AutoTuneState() }
-        return s
+        guard let u = stateURL(windowsPath) else { return AutoTuneState() }
+        let path = u.path
+        let stamp = fileStamp(path)
+        stateLock.lock()
+        if let cached = stateCache[path],
+           cached.exists == stamp.exists, cached.sec == stamp.sec, cached.nsec == stamp.nsec, cached.size == stamp.size {
+            stateLock.unlock()
+            return cached.state
+        }
+        stateLock.unlock()
+        let loaded: AutoTuneState
+        if stamp.exists, let d = try? Data(contentsOf: u),
+           let s = try? JSONDecoder().decode(AutoTuneState.self, from: d) {
+            loaded = s
+        } else {
+            loaded = AutoTuneState()
+        }
+        let after = fileStamp(path)
+        stateLock.lock()
+        stateCache[path] = CachedState(exists: after.exists, sec: after.sec, nsec: after.nsec, size: after.size, state: loaded)
+        stateLock.unlock()
+        return loaded
     }
     static func save(_ state: AutoTuneState, _ windowsPath: String) {
         guard let u = stateURL(windowsPath) else { return }
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let d = try? enc.encode(state) { try? d.write(to: u, options: .atomic) }
+        if let d = try? enc.encode(state) {
+            try? d.write(to: u, options: .atomic)
+            let stamp = fileStamp(u.path)
+            stateLock.lock()
+            stateCache[u.path] = CachedState(exists: stamp.exists, sec: stamp.sec, nsec: stamp.nsec, size: stamp.size, state: state)
+            stateLock.unlock()
+        }
     }
     /// "Undo all": the lines and the history go.
     static func reset(_ windowsPath: String) {
-        if let u = stateURL(windowsPath) { try? FileManager.default.removeItem(at: u) }
+        if let u = stateURL(windowsPath) {
+            try? FileManager.default.removeItem(at: u)
+            stateLock.lock()
+            stateCache[u.path] = CachedState(exists: false, sec: 0, nsec: 0, size: 0, state: AutoTuneState())
+            stateLock.unlock()
+        }
     }
 
     /// Round 670 (owner 2026-11-18, I1): Try it next start (the result, or the game's page): the suggestion is the next start's candidate. "Ask before trying a
@@ -245,8 +291,16 @@ enum AutoTune {
     // MARK: Hooks
 
     /// H1, BCDLaunch.applyLibrary after applyExtras: a tuned game's lines go under its own file.
-    static func exportLayer(for entry: LibraryEntry) {
-        guard enabled, eligible(entry), isOn(entry.windowsPath) else { return }
+    @discardableResult
+    static func exportLayer(for entry: LibraryEntry) -> [String: String] {
+        guard enabled, eligible(entry), isOn(entry.windowsPath) else {
+            // Round 707 (agent M1 S6; Spider-Man Remastered XDV91N: a verdict named its next lines and the next start had none, and the log
+            // could not say why): a game auto-tune knows but whose own switch is off says so.
+            if enabled, eligible(entry), !state(entry.windowsPath).attempts.isEmpty {
+                LogStore.shared.log("[autotune] \(entry.title): auto-tune is off for this game: no layer this start")
+            }
+            return [:]
+        }
         let path = entry.windowsPath
         // Night round 2026-11-11 (agent T3 S7): the verdict about the last session of this game may still be being written. The lead did
         // not take the agent's wait (up to 20 s on the main thread, where this runs: the interface would freeze and iOS may end the app);
@@ -263,14 +317,27 @@ enum AutoTune {
         if !waiting.isEmpty {
             LogStore.shared.log("[autotune] \(entry.title): \(waiting.joined(separator: "; ")) waits for the player's yes (Ask before trying a fix); this start runs without it")
         }
-        let lines = AutoTuneAsk.layer(s, path).filter { !blocked.contains(AutoTuneRules.key($0)) }
-        guard !lines.isEmpty, let launch = launchURL else { return }
+        let layer = AutoTuneAsk.layer(s, path)
+        let lines = layer.filter { !blocked.contains(AutoTuneRules.key($0)) }
+        guard !lines.isEmpty, let launch = launchURL else {
+            // Round 707 (agent M1 S6): a start that gets no layer although auto-tune has lines for the game says what held them back.
+            if !layer.isEmpty || !s.kept.isEmpty || s.candidate != nil {
+                let held = layer.filter { blocked.contains(AutoTuneRules.key($0)) }
+                LogStore.shared.log("[autotune] \(entry.title): no layer this start (kept \(s.kept.count), candidate \(s.candidate ?? []), layer "
+                                    + "\(layer.count) line(s), held back by the player's own keys \(held), launch file "
+                                    + (launchURL == nil ? "unavailable" : "ok") + ")")
+            }
+            return [:]
+        }
         let profile = GameProfile(windowsPath: path)
         var own = profile.text
-        // The game's own file comes after the layer and wins. A list line a layer line raises (swap-mb = 3072 -> 6144) must not win over it:
-        // that line leaves the launch file's copy of the game's file (the file itself is not touched).
+        // The game's own file comes after the layer and wins. A list line a layer line raises (swap-mb = 3072 -> 6144), or an opt-in DLL line the
+        // layer's holds with more names (round 707), must not win over it: that line leaves the launch file's copy of the game's file (the file
+        // itself is not touched).
         let listed = listValues(entry)
         let raised = Set(lines.filter { line in
+            // Round 707 (owner 2026-11-22): an env.MADEIRA_OPTIN_DLLS line that holds the list's names and more (AutoTuneState.optinOverList).
+            if AutoTuneState.supersedesListOptin(line, listValue: listed[AutoTuneState.optinKey]) { return true }
             guard let had = listed[AutoTuneRules.key(line)], let old = Int(had), let new = Int(AutoTuneRules.value(line)) else { return false }
             return new > old
         }.map(AutoTuneRules.key))
@@ -290,8 +357,10 @@ enum AutoTune {
             setenv("MADEIRA_CFG_GAME", launch.path, 1)
             LogStore.shared.log("[autotune] \(entry.title): this session adds \(lines.joined(separator: "; "))"
                                 + (s.candidateRule.map { " (trying \($0))" } ?? ""))
+            return MadeiraConfig.parse(text)
         } catch {
             LogStore.shared.log("[autotune] \(entry.title): the launch file could not be written, the game runs without its lines", level: .error)
+            return [:]
         }
     }
 
@@ -438,11 +507,23 @@ enum AutoTune {
         return key.hasPrefix("env.") ? "[madeira-env] game \(key.dropFirst(4))=\(value)" : "[game-cfg]   \(key) = \(value)"
     }
 
+    /// build 1006 (MiloGameDemo 102B0D): MADEIRA_OPTIN_DLLS merges comma-separated DLL names across list/kept/candidate
+    /// lines, so match the prefix plus every requested DLL token on the echoed line instead of requiring exact equality.
+    static func echoSignal(_ line: String) -> AutoTuneSignal {
+        if AutoTuneRules.key(line) == AutoTuneState.optinKey {
+            let names = AutoTuneState.optinNames(line)
+            if !names.isEmpty {
+                return AutoTuneSignal(has: ["[madeira-env] game MADEIRA_OPTIN_DLLS="] + names)
+            }
+        }
+        return AutoTuneSignal(has: [echo(line)])
+    }
+
     private static func analyse(_ m: Marker, end: AutoTuneSessionEnd, log: URL) {
         let rules = rules()
         let before = state(m.windowsPath)
         // The lines this session was to try must show up in its log, or the attempt says nothing.
-        let tried = (before.candidate ?? []).map { AutoTuneSignal(has: [echo($0)]) }
+        let tried = (before.candidate ?? []).map { echoSignal($0) }
         let ruleSignals = AutoTuneEngine.signals(rules)
         guard let scanner = AutoTuneLogScanner.scan(log, signals: ruleSignals + tried) else { return }
         // madeira-bcd (round 579): a Dock session that ran only the one-time installs, and whose batch ended, is no session of the

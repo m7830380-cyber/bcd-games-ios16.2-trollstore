@@ -1,3 +1,6 @@
+// Portions copyright 2026 sky9662: touch acceleration from bcd-games #72, GPL-3.0-only, adapted by BCD on 2026-12-02.
+// Portions copyright 2026 sky9662: the touch-control editor's group selection, guides and group pinch, from thebcd69/bcd-games
+// pull request #69 (GPL-3.0-only). See THIRD-PARTY-NOTICES.md.
 // Portions copyright 2026 alantangok, 125hz and wamei: code taken from https://github.com/willfaust/Madeira (pull request #244; commits abca30a, facd2cc and bbe0b12)
 // under GPL-3.0-or-later and modified for BCD in October and November 2026. See THIRD-PARTY-NOTICES.md.
 // Portions copyright 2026 Connor Gow: code taken from https://github.com/willfaust/Madeira (pull request #464)
@@ -86,6 +89,12 @@ final class MetalHostView: UIView {
         metalLayer.drawableSize = CGSize(width: 800, height: 600)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// TV mode (BCDTVOutputLive.swift): an external display shows the game while it is shown here, and mirrors the device
+    /// otherwise (the library, Dock's home). Without an external display this changes nothing.
+    override var isHidden: Bool {
+        didSet { if isHidden != oldValue { BCDTVOutputLive.pictureShown(!isHidden) } }
+    }
 }
 
 /// Touches on the game view outside the on-screen controls reach the program as
@@ -326,6 +335,23 @@ final class MetalBackedView: UIView {
     /// is logged when the result changes.
     private func applyDisplayMode(reason: String) {
         guard let w = window else { return }
+        if let tv = BCDTVOutputLive.window {
+            // TV mode (BCDTVOutputLive.swift): the picture fills the external display in the session's Fit / Aspect / Fill /
+            // Stretch; the compositor's frame is the TV's bounds (compositorFrame) and the desktop rect is the same rect.
+            let g = GameSurfaceLayout.rect(guest: guestSize(), aspect: drawableAspect(), bounds: tv.bounds, mode: effectiveDisplayMode())
+            let r = CGRect(x: g.minX, y: g.minY, width: max(g.width, 1), height: max(g.height, 1))
+            MetalHostView.shared.frame = r
+            winios_set_desktop_rect(r.minX, r.minY, r.width, r.height, 1)
+            let guest = guestSize(), mode = effectiveDisplayMode()
+            let line = String(format: "mode=%@ guest=%.0fx%.0f tv=%.0fx%.0f -> rect=(%.0f,%.0f %.0fx%.0f)",
+                              mode.rawValue, guest.width, guest.height, tv.bounds.width, tv.bounds.height,
+                              r.minX, r.minY, r.width, r.height)
+            if line != Self.lastApplied {
+                Self.lastApplied = line
+                fputs("[display] apply reason=\(reason) \(line)\n", stderr)
+            }
+            return
+        }
         let r = gameRect()
         MetalHostView.shared.frame = convert(r, to: w)
         // The desktop compositor lays the guest display out in the same rect,
@@ -365,6 +391,47 @@ final class MetalBackedView: UIView {
     ]
     static func observeModeChanges() { _ = observers }
 
+    /// The frame (in its window's points) the Windows compositor lays the guest display out in: this view's game area on the
+    /// device, or the external display's bounds in TV mode (the compositor is then in the TV's window).
+    private func compositorFrame(in w: UIWindow) -> CGRect {
+        if let tv = BCDTVOutputLive.window { return tv.bounds }
+        return convert(surfaceArea, to: w)
+    }
+
+    /// TV mode (BCDTVOutputLive.swift): the picture went to an external display or came back. The live view lays it out
+    /// again and shows or hides its "on the TV" line.
+    static func tvChanged() {
+        guard let v = keyboardTarget else { return }
+        v.updateTVNote()
+        v.setNeedsLayout()
+        v.layoutIfNeeded()
+        refreshDisplayMode(reason: BCDTVOutputLive.window == nil ? "tv-off" : "tv-on")
+    }
+
+    /// While the game is on an external display, a quiet line where it would be on the device; made the first time.
+    private var tvNote: UILabel?
+
+    private func updateTVNote() {
+        let onTV = BCDTVOutputLive.window != nil
+        if onTV && tvNote == nil {
+            let note = UILabel()
+            note.text = "Playing on the external display.\nThe touch controls work here; drag to move the pointer."
+            note.numberOfLines = 0
+            note.textAlignment = .center
+            note.font = .preferredFont(forTextStyle: .footnote)
+            note.textColor = UIColor(white: 1, alpha: 0.45)
+            note.isUserInteractionEnabled = false
+            insertSubview(note, at: 0)
+            tvNote = note
+        }
+        tvNote?.isHidden = !onTV
+        if onTV, let note = tvNote {
+            let area = surfaceArea.insetBy(dx: 24, dy: 24)
+            let size = note.sizeThatFits(CGSize(width: max(area.width, 1), height: .greatestFiniteMagnitude))
+            note.frame = CGRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height)
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard let w = window else { return }   // detach: leave the host be
@@ -382,16 +449,18 @@ final class MetalBackedView: UIView {
             v = s.superview
         }
         let host = MetalHostView.shared
-        if host.superview !== w {
+        let home = BCDTVOutputLive.window ?? w   // TV mode: the picture stays on the external display
+        if host.superview !== home {
             host.removeFromSuperview()
-            w.addSubview(host)
+            home.addSubview(host)
         }
         FoldTabletop.shared.attach(to: self)
         applyDisplayMode(reason: "attach")
+        updateTVNote()
         // S2 desktop mode: the winios compositor renders the wine virtual
         // desktop aspect-fit inside THIS placeholder's area, exactly like
         // the games' Metal layer — never over the whole phone screen.
-        let full = convert(surfaceArea, to: w)
+        let full = compositorFrame(in: w)
         winios_set_compositor_frame(full.minX, full.minY, full.width, full.height)
         if BCDDuoFeatures.active, LibraryModel.shared.activeEntry?.desktop == true,
            !LibraryModel.shared.desktopHome {
@@ -415,7 +484,8 @@ final class MetalBackedView: UIView {
         if let w = window {
             FoldTabletop.shared.update()
             applyDisplayMode(reason: "layout")
-            let full = convert(surfaceArea, to: w)
+            if tvNote != nil { updateTVNote() }
+            let full = compositorFrame(in: w)
             winios_set_compositor_frame(full.minX, full.minY, full.width, full.height)
             if BCDFoldable.active { BCDFoldableLive.layoutPass(self, in: w) }   // madeira-bcd foldable (experimental, BCDFoldableLive.swift): only on the foldable iPhone with its switch on; re-frames the control window when the scene's size changes without a rotation
         }
@@ -474,6 +544,10 @@ final class MetalBackedView: UIView {
     private let F_MDOWN: UInt32 = 0x20, F_MUP: UInt32 = 0x40
 
     private var touchPointerMode: Bool { InputSettings.shared.touchMode }
+    /// TV mode (BCDTVOutputLive.swift): the game is on an external display, so nothing is under a finger on the device. Tap to
+    /// click and the direct launch's Windows touch give way to the trackpad path below (drag moves the pointer, tap clicks);
+    /// mouse-look and a desktop session's trackpad stay as they are.
+    private var onTV: Bool { BCDTVOutputLive.window != nil }
 
     private func tmResetGesture() {
         tmDownPoints.removeAll()
@@ -644,6 +718,9 @@ final class MetalBackedView: UIView {
     // simply do nothing.
     private var relCarryX: CGFloat = 0
     private var relCarryY: CGFloat = 0
+    private var lastPanTime: TimeInterval = 0
+    /// build 1006 (Discord #ideas #2d): tracks the primary aiming finger when 2-finger scroll is disabled in Mouse-look.
+    private weak var panTouch: UITouch?
 
     private let F_MOVE: UInt32 = 0x1, F_LDOWN: UInt32 = 0x2, F_LUP: UInt32 = 0x4
     private let F_RDOWN: UInt32 = 0x8, F_RUP: UInt32 = 0x10
@@ -738,8 +815,8 @@ final class MetalBackedView: UIView {
         if !padGesture && padBegins(touches, event) { padGesture = true }   // madeira-bcd (2026-11-20): iPhone Duo's touchpad below the fold
         let pad = padGesture
         guard let touches = pad ? touches : tmgFilter(touches, .began) else { return }
-        if touchPointerMode && !pad { touchModeBegan(touches); return }
-        guard pad || desktopMode || !InputSettings.shared.directTouch else {
+        if touchPointerMode && !pad && !onTV { touchModeBegan(touches); return }
+        guard pad || onTV || desktopMode || !InputSettings.shared.directTouch else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             winios_post_touch_down(x, y)
@@ -748,7 +825,8 @@ final class MetalBackedView: UIView {
         let now = Date().timeIntervalSinceReferenceDate
         let active = activeTouches(event)
         touchGeneration += 1
-        if active.count >= 2 {
+        let allowTwoFinger = !(InputSettings.shared.relative && InputSettings.shared.disableLookScroll)
+        if allowTwoFinger && active.count >= 2 {
             twoFingerActive = true
             twoFingerMoved = false
             twoFingerStartTime = now
@@ -757,10 +835,16 @@ final class MetalBackedView: UIView {
             // a drag started by the first finger stays active; harmless
             return
         }
+        if !allowTwoFinger && panTouch != nil {
+            // Keep tracking the existing primary camera finger; ignore extra accidental touches.
+            return
+        }
         guard let t = touches.first else { return }
+        panTouch = t
         let p = t.location(in: self)
         touchStartPoint = p
         lastPanPoint = p
+        lastPanTime = t.timestamp
         touchStartTime = now
         movedBeyondSlop = false
         relCarryX = 0; relCarryY = 0   // ml641: never carry motion across a lift
@@ -787,8 +871,8 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .moved) { return }
         let pad = padGesture   // madeira-bcd (2026-11-20): iPhone Duo's touchpad below the fold
         guard let touches = pad ? touches : tmgFilter(touches, .moved) else { return }
-        if touchPointerMode && !pad { touchModeMoved(touches, event); return }
-        guard pad || desktopMode || !InputSettings.shared.directTouch else {
+        if touchPointerMode && !pad && !onTV { touchModeMoved(touches, event); return }
+        guard pad || onTV || desktopMode || !InputSettings.shared.directTouch else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             winios_post_touch_move(x, y)
@@ -813,13 +897,18 @@ final class MetalBackedView: UIView {
         if dragActive, let d = dragTouch {
             guard touches.contains(d) else { return }  // only the old tap finger moved
             t = d
+        } else if let primary = panTouch {
+            guard touches.contains(primary) else { return }
+            t = primary
         } else {
             guard let f = touches.first else { return }
             t = f
         }
         let p = t.location(in: self)
         let dx = p.x - lastPanPoint.x, dy = p.y - lastPanPoint.y
+        let elapsed = t.timestamp - lastPanTime
         lastPanPoint = p
+        lastPanTime = t.timestamp
         if hypot(p.x - touchStartPoint.x, p.y - touchStartPoint.y) > 10 { movedBeyondSlop = true }
 
         /* ml641 RELATIVE (mouse-look) MODE.
@@ -843,19 +932,38 @@ final class MetalBackedView: UIView {
          * slides left, so a target to the RIGHT of the crosshair is pulled onto it
          * by dragging RIGHT. That is the same sign as a mouse. Negate both terms
          * for content-drag (finger-follows-world) feel. */
-        if InputSettings.shared.relative {
-            let sens = CGFloat(InputSettings.shared.sensRel)
+        let input = InputSettings.shared
+        // The Duo pad keeps the existing relative/absolute event routing, but uses
+        // the trackpad toggle in either mode. Mouse-look applies to the game surface.
+        let accelerate = t.type == .direct && (pad || !input.relative ? input.accelTrackpad : input.accelLook)
+        let gain = BCDTouchAcceleration.multiplier(dx: Double(dx), dy: Double(dy), elapsed: elapsed, enabled: accelerate)
+        if input.relative {
+            let sens = CGFloat(input.sensRel * gain)
             relCarryX += dx * sens
             relCarryY += dy * sens
             let ix = Int32(max(-30000, min(30000, relCarryX)))
             let iy = Int32(max(-30000, min(30000, relCarryY)))
             relCarryX -= CGFloat(ix)
             relCarryY -= CGFloat(iy)
-            if ix != 0 || iy != 0 { winios_pointer(ix, iy, F_MOVE, 0) }
+            if ix != 0 || iy != 0 {
+                winios_pointer(ix, iy, F_MOVE, 0)
+                // madeira-bcd (round 714, A1 S10; build 1006 Discord #ideas #2a): opt-in Mouse-look cursor
+                // (env.MADEIRA_RELATIVE_CURSOR = 1 or Settings > Controls > Mouse-look cursor).
+                if HardwareInput.activeRelativeCursorMode != .off {
+                    if desktopMode {
+                        let lim = pointerMax()
+                        Self.cursor.x = min(max(Self.cursor.x + CGFloat(ix), 0), lim.x)
+                        Self.cursor.y = min(max(Self.cursor.y + CGFloat(iy), 0), lim.y)
+                        winios_cursor_move(Int32(Self.cursor.x), Int32(Self.cursor.y))
+                    } else {
+                        HardwareInput.shared.stickMoved()
+                    }
+                }
+            }
             return
         }
 
-        let sens = CGFloat(InputSettings.shared.sensAbs)   // desktop px per view pt
+        let sens = CGFloat(input.sensAbs * gain)   // desktop px per view pt
         let lim = pointerMax()
         Self.cursor.x = min(max(Self.cursor.x + dx * sens, 0), lim.x)
         Self.cursor.y = min(max(Self.cursor.y + dy * sens, 0), lim.y)
@@ -868,14 +976,15 @@ final class MetalBackedView: UIView {
         let pad = padGesture   // madeira-bcd (2026-11-20): iPhone Duo's touchpad below the fold, until its last finger lifts
         defer { if pad && activeTouches(event).isEmpty { padGesture = false } }
         guard let touches = pad ? touches : tmgFilter(touches, .ended) else { return }
-        if touchPointerMode && !pad { touchModeEnded(touches, event); return }
-        guard pad || desktopMode || !InputSettings.shared.directTouch else {
+        if touchPointerMode && !pad && !onTV { touchModeEnded(touches, event); return }
+        guard pad || onTV || desktopMode || !InputSettings.shared.directTouch else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             winios_post_touch_up(x, y)
             return
         }
         let now = Date().timeIntervalSinceReferenceDate
+        if let primary = panTouch, touches.contains(primary) { panTouch = nil }
         if twoFingerActive {
             if activeTouches(event).isEmpty {
                 if !twoFingerMoved && now - twoFingerStartTime < 0.40
@@ -916,14 +1025,15 @@ final class MetalBackedView: UIView {
         let pad = padGesture   // madeira-bcd (2026-11-20): iPhone Duo's touchpad below the fold; a cancel ends the gesture
         defer { if pad { padGesture = false } }
         guard let touches = pad ? touches : tmgFilter(touches, .cancelled) else { return }
-        if touchPointerMode && !pad { touchModeCancelled(touches); return }
-        guard pad || desktopMode || !InputSettings.shared.directTouch else {
+        if touchPointerMode && !pad && !onTV { touchModeCancelled(touches); return }
+        guard pad || onTV || desktopMode || !InputSettings.shared.directTouch else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             winios_post_touch_up(x, y)
             return
         }
         fputs("[trackpad] CANCELLED (dragActive=\(dragActive))\n", stderr)
+        panTouch = nil
         touchGeneration += 1
         if dragActive { postPointer(F_LUP); dragActive = false }
         dragTouch = nil
@@ -1032,6 +1142,9 @@ final class InputSettings: ObservableObject {
     }
     @Published var sensAbs:  Double = 2.0  { didSet { save() } }
     @Published var sensRel:  Double = 2.0  { didSet { save() } }
+    /// These switches affect finger swipes only, not hardware mouse movement.
+    @Published var accelTrackpad = false { didSet { save() } }
+    @Published var accelLook = false { didSet { save() } }
     /// Touch pointer mode (MetalBackedView.touchModeBegan): tap to click where
     /// the finger is, hold or move to drag. Checked before `relative`; the
     /// library's pointer picker keeps the two mutually exclusive.
@@ -1049,6 +1162,14 @@ final class InputSettings: ObservableObject {
     /// "Move the mouse with the right stick" (HardwareInput.swift, PadStickMouse). Off by
     /// default: a program that reads the controller already gets the stick.
     @Published var padRightStickMouse = false { didSet { save() } }
+    /// build 1006 (Discord #ideas #2a): opt-in Mouse-look cursor mode (off = default, auto = show when
+    /// Windows shows cursor or never set one, always = always show cursor / fallback arrow).
+    enum RelativeCursorMode: String, CaseIterable { case off, auto, always }
+    @Published var relativeCursor: RelativeCursorMode = .off {
+        didSet { save(); HardwareInput.shared.relativeCursorSettingChanged() }
+    }
+    /// build 1006 (Discord #ideas #2d): opt-in toggle to disable accidental 2-finger scroll in Mouse-look (default off).
+    @Published var disableLookScroll = false { didSet { save() } }
 
     /// didSet fires for assignments made in init() because the properties are
     /// already initialised by then; without this the first launch would write
@@ -1068,11 +1189,15 @@ final class InputSettings: ObservableObject {
             directTouch = j["directTouch"] as? Bool ?? false
             sensAbs  = j["sensAbs"]  as? Double ?? 2.0
             sensRel  = j["sensRel"]  as? Double ?? 2.0
+            accelTrackpad = j["accelTrackpad"] as? Bool ?? false
+            accelLook = j["accelLook"] as? Bool ?? false
             touchMode = j["touchMode"] as? Bool ?? false
             diagnostics = j["diagnostics"] as? Bool ?? false
             sensMouse = j["sensMouse"] as? Double ?? 1.0
             ignoreTouchesWithMouse = j["ignoreTouchesWithMouse"] as? Bool ?? true
             padRightStickMouse = j["padRightStickMouse"] as? Bool ?? false
+            relativeCursor = (j["relativeCursor"] as? String).flatMap(RelativeCursorMode.init(rawValue:)) ?? .off
+            disableLookScroll = j["disableLookScroll"] as? Bool ?? false
         }
         loading = false
         madeira_set_diag_enabled(diagnostics ? 1 : 0)   // push the restored value down
@@ -1081,8 +1206,11 @@ final class InputSettings: ObservableObject {
     private func save() {
         guard !loading else { return }
         let j: [String: Any] = ["relative": relative, "sensAbs": sensAbs, "sensRel": sensRel, "diagnostics": diagnostics,
+                                "accelTrackpad": accelTrackpad, "accelLook": accelLook,
                                 "sensMouse": sensMouse, "ignoreTouchesWithMouse": ignoreTouchesWithMouse,
                                 "padRightStickMouse": padRightStickMouse,
+                                "relativeCursor": relativeCursor.rawValue,
+                                "disableLookScroll": disableLookScroll,
                                 "touchMode": touchMode]
         guard let d = try? JSONSerialization.data(withJSONObject: j) else { return }
         try? d.write(to: Self.url, options: .atomic)
@@ -1168,6 +1296,10 @@ struct ContentView: View {
                 // Dock start (BCD, 2026-10-18; the only interface since wave 3, 2026-10-19).
                 BCDLiveFrontEnd(play: launchLibraryEntry, enableJIT: enableJIT,
                                 startDock: { startDock($0, compactPool: $1) }, waitForCloud: cloudWait)
+                    .environment(\.bcdEdgeBackAvailable, {
+                        // The desktop can keep the front end mounted during a Wine session.
+                        library.current == nil && library.startingJIT == nil && wine_process_is_running() == 0
+                    })
             }
         }
         .modifier(BCDFoldableWatch())   // madeira-bcd foldable (experimental, BCDFoldableUI.swift): on the foldable iPhone, a window under 700 pt reads as compact, independently of the experimental game-support switch
@@ -1463,6 +1595,19 @@ struct ContentView: View {
         var entry = entry
         let isNew = !library.entries.contains { $0.id == entry.id }
         if GameRecommendations.prepare(&entry, new: isNew) { library.save(entry) }
+        // madeira-bcd (2026-11-22): X-Plane 12 at its lowest graphics when the game's settings say `xplane-graphics = lowest`
+        // (XPlaneGraphics.swift): its Resources/settings.txt defaults are lowered before the start, and put back when the line
+        // goes. A Steam game's install folder, else the program's folder; nothing for a game without X-Plane's settings file.
+        do {
+            let folder = entry.steamAppID != nil ? entry.relativePath : (entry.relativePath as NSString).deletingLastPathComponent
+            let root = LibraryModel.drive.appendingPathComponent(folder, isDirectory: true)
+            let own = (entry.gameConfigText ?? "") + "\n" + GameProfile(windowsPath: entry.windowsPath).text
+            let wanted = XPlaneGraphics.wanted(settings: own)
+            let kept = root.appendingPathComponent(XPlaneGraphics.settingsRelative + XPlaneGraphics.originalSuffix).path
+            if wanted || FileManager.default.fileExists(atPath: kept), let line = XPlaneGraphics.prepare(folder: root, wanted: wanted) {
+                LogStore.shared.log(line)
+            }
+        }
         // A Steam game starts through Madeira Dock with its own launch profile (SteamGames.swift),
         // unless its Game details page chose "The game": then its own program starts below, like
         // any library game (SteamDirectStart).
@@ -1551,11 +1696,27 @@ struct ContentView: View {
         // Galaxy client from GOG first and runs this start again. Any other start goes straight on and opens nothing.
         let galaxyEntry = entry
         guard BCDGOGGalaxy.shared.preLaunch(galaxyEntry, retry: { startLibraryEntry(galaxyEntry) }) else { return }
+        // madeira-bcd (branch steam-client, 2026-11-21, milestone M1): Steam for Windows (Valve's own steam.exe in the Wine desktop; experimental,
+        // off unless Settings › BCD Dock › Steam for Windows turns it on; BCDSteamDesktopLive.swift). Its start first waits for BCD's own Steam
+        // connection to log off (it stays off until the session has ended) and writes the registry values, then comes back here once. Last
+        // before the launch is set up, so nothing after it can stop the start and leave the account held. Any other entry goes straight on.
+        guard BCDSteamDesktopLive.preLaunch(&entry, retry: { startLibraryEntry($0) }) else { return }
         entry.configureLaunch()
-        if BCDEpic.enabled { BCDEpic.shared.applyLaunch(entry) }   // madeira-bcd (2026-10-22): an Epic game's signed-in start goes through BCD Host (BCDEpicStart.swift)
         // madeira-bcd: the game's own options (LibraryBCD.swift); this run's
         // log is named below, by upstream's rule (the program a launch starts).
-        BCDLaunch.applyLibrary(entry, sessionLog: false)
+        let launchLayer = BCDLaunch.applyLibrary(entry, sessionLog: false)
+        if entry.canUseRockstarServicesSetting && !BCDSteamDesktopLive.isSession(entry) {
+            do { try entry.prepareServicesScript() }
+            catch {
+                unsetenv("MADEIRA_CFG_GAME")
+                library.error = error.localizedDescription
+                logStore.log("[launch-preflight] local services script failed: \(error.localizedDescription)", level: .error)
+                return
+            }
+            entry.configureLaunch()
+            if entry.wantsRockstarServices { logStore.log("[rockstar-services] prepared local batch from the launch profile") }
+        }
+        if BCDEpic.enabled { BCDEpic.shared.applyLaunch(entry, launchLayer: launchLayer) }
         exportBCDDesktopProfile(entry)
         if let line = DesktopGDISection.apply(entry) { logStore.log(line) }
         // This run's log under the program's name too (Documents/logs). A Steam game started
@@ -1683,6 +1844,9 @@ struct ContentView: View {
         let paradoxLauncherSession = MadeiraDock.paradoxLauncherSession   // night round 2026-11-11 (D S2): read here, on the main thread
         let eaInstallLines = DockInstallers.eaInstallSession ? BCDLauncherSpec.eaInstallerSessionLines : []   // round 630 (A1 S12): read here, on the main thread
         let windowsDesktopEntry = profile?.desktop == true   // madeira-bcd (2026-10-23): the library's "Windows desktop" entry (no game), for the msiexec line below
+        // madeira-bcd (branch steam-client, 2026-11-21, M1): this launch is a Steam for Windows session (the entry's program is Valve's own
+        // steam.exe in its own folder). False for every other launch, a Dock start included, and then nothing below differs.
+        let steamDesktopSession = profile.map(BCDSteamDesktopLive.isSession) ?? false
         // Link external drives before the server lists dosdevices (Madeira #464 does it in startWineserver; here it runs on the main
         // thread, where ExternalDrives and the Steam models it refreshes live, before the sequence below starts the server).
         ExternalDrives.shared.mountAll()
@@ -1697,6 +1861,10 @@ struct ContentView: View {
                 // writes those). Either one turns a switch on.
                 Self.reassertBCDSwitches(profile)
                 logStore.log("[launch-route] library profile applied")
+                // madeira-bcd (branch steam-client, M1): a Steam for Windows session reads BCD's settings for it (SteamDesktopProfile: the
+                // JIT pool, the swap file, the memory Steam's web helper is told, its Chromium's address slots), with the entry's own lines
+                // after them, from a file of this session's own. Before the pool request below, which reads three of them.
+                if steamDesktopSession { for line in BCDSteamDesktopLive.applySessionSettings() { logStore.log(line) } }
                 // madeira-bcd: a Dock session of one-time installs runs without the game's
                 // address-space holds, which leave its 32-bit setups no room.
                 let installSession = DockInstallers.applyInstallSessionConfig(extra: eaInstallLines)
@@ -1816,6 +1984,14 @@ struct ContentView: View {
             } else {
                 unsetenv("MADEIRA_DOCK_SESSION")
             }
+            // madeira-bcd (branch steam-client, M1): a Steam for Windows session publishes no fixed Steam game identity either
+            // (WineProcessBridge.m): Valve's client gives each game it starts that game's own. Never together with a Dock start; every
+            // other launch clears the flag and is unchanged.
+            if steamDesktopSession && !dockLaunch.dock {
+                setenv(SteamDesktop.sessionVariable, "1", 1)
+            } else {
+                unsetenv(SteamDesktop.sessionVariable)
+            }
             // madeira-bcd (2026-10-22): an Epic game's session gets msiexec in the 64-bit system32 (WineProcessBridge.m):
             // Paradox's launcher stub (Cities: Skylines on Epic, dowser.exe) installs its launcher by running "msiexec"
             // from PATH, and only the 32-bit msiexec is bundled ("executable file not found in %PATH%", build 585).
@@ -1873,7 +2049,10 @@ struct ContentView: View {
             // Off, the game's file has no say, as before.
             let poolAbove = ["1", "on", "true", "yes"].contains((MadeiraConfig.gameValue("pool-above-window") ?? MadeiraConfig.get("pool-above-window") ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-            let gamePool = poolAbove ? MadeiraConfig.gameValue("pool") : nil
+            // madeira-bcd (branch steam-client, M1): in a Steam for Windows session the pool line of the session's own file counts by
+            // itself (BCD's 1152, or the entry's own line): the session needs the largest pool, and pool-above-window's other half, the
+            // placement of a pair above the window, stays at its default.
+            let gamePool = (poolAbove || steamDesktopSession) ? MadeiraConfig.gameValue("pool") : nil
             if let txt = gamePool ?? MadeiraConfig.get("pool"),
                let mb = Int(txt.trimmingCharacters(in: .whitespacesAndNewlines)),
                mb >= 256, mb <= 1152 {
@@ -1974,6 +2153,7 @@ struct ContentView: View {
             } else {
                 unsetenv("DXMT_METALFX_SPATIAL_SWAPCHAIN")
             }
+            if let pfxLog = BCDPostFXLive.launch() { logStore.log(pfxLog) }
             // A library entry's "Report an NVIDIA GPU" (LibraryEntry.applyEnvironment):
             // DXGI's device id is the GeForce RTX 3060 win32u registers as the
             // display adapter (sysparams_ios.c), so every API names one GPU.
@@ -2297,6 +2477,8 @@ struct ContentView: View {
                 // ml1330: the pool is allocated once per app run and reused, so this is
                 // the actual size, which the unix side records if a session runs it dry.
                 setenv("MADEIRA_POOL_MB", String(pool.size / 1024 / 1024), 1)
+                // madeira-bcd (branch steam-client, M1): what a Steam for Windows session asked for and got, in one line.
+                if steamDesktopSession { logStore.log(BCDSteamDesktopLive.poolLine(askedMB: poolSizeMB, gotMB: pool.size >> 20)) }
             } else {
                 // ml596: ABORT. "Continuing without it" produced ml595 — a run that
                 // looked like an ARM64EC/optimizer regression but was only Wine
@@ -2732,6 +2914,9 @@ enum ControlAction: Codable, Equatable, Hashable {
     case key(Int32)          // Windows virtual-key code
     case mouseLeft
     case mouseRight
+    case mouseMiddle
+    case wheelUp
+    case wheelDown
     case joystickWASD        // renders as a stick, posts W/A/S/D
     case joystickArrows      // renders as a stick, posts the arrow keys
     case keyboardToggle      // raises the iOS keyboard, as in portrait
@@ -2813,6 +2998,9 @@ enum ControlAction: Codable, Equatable, Hashable {
         case .none:            return "—"
         case .mouseLeft:       return "L"
         case .mouseRight:      return "R"
+        case .mouseMiddle:     return "M"
+        case .wheelUp:         return "↑"
+        case .wheelDown:       return "↓"
         case .keyboardToggle:  return "⌨"
         case .joystickWASD:    return "WASD"
         case .joystickArrows:  return "↕"
@@ -2872,6 +3060,21 @@ struct TouchControl: Codable, Identifiable, Equatable {
     /// editor: Tap to hold). Optional and written only when set, so a layout saved before it existed, and any layout
     /// without it, is the same file as always.
     var latch: Bool?
+    /// build 1006 (Discord #ideas #1): per-stick dynamic thumbstick zone. Optional and written only when set,
+    /// so layouts saved before it existed, and any layout without it, remain identical.
+    var zone: DynamicZone?
+}
+
+extension TouchControl {
+    /// Per-stick dynamic thumbstick zone (normalized to screen size).
+    struct DynamicZone: Codable, Equatable, Hashable {
+        var w: Double
+        var h: Double
+        var ox: Double?
+        var oy: Double?
+        var follow: Bool?
+        var hideIdle: Bool?
+    }
 }
 
 extension TouchControl {
@@ -2917,13 +3120,23 @@ final class TouchControlsModel: ObservableObject {
     @Published var editing = false {            // transient, never persisted
         didSet {
             // ml1970: an ended edit is written back to the custom layout it came from.
-            if !oldValue && editing { editBaseline = controls }
+            if !oldValue && editing {
+                editBaseline = controls
+                selectedIDs = []; alignmentX = nil; alignmentY = nil
+            }
+            if oldValue && !editing {
+                selectedIDs = []; alignmentX = nil; alignmentY = nil
+            }
             if oldValue && !editing { ControlPresetsModel.shared.editingEnded(baseline: editBaseline) }
         }
     }
     /// The Session panel card is open on this window: it takes every touch.
     @Published var sessionPanel = false         // transient
     @Published var selected: UUID?              // transient
+    /// Editor-only marquee selection; never persisted in control profiles.
+    @Published var selectedIDs: Set<UUID> = []   // transient
+    @Published var alignmentX: CGFloat?          // transient guide, not stored
+    @Published var alignmentY: CGFloat?          // transient guide, not stored
     /// ml1970: the named layout (TouchControlPresets.swift) these controls were
     /// loaded from; nil for controls no layout holds.
     @Published var layoutID: String?            { didSet { save() } }
@@ -3026,6 +3239,13 @@ final class TouchControlsModel: ObservableObject {
                 continue
             }
             if hypot(p.x - cx, p.y - cy) <= r { return true }
+            // build 1006 (Discord #ideas #1): custom per-stick dynamic thumbstick zone (sticks only, outside edit mode).
+            if !editing, let z = c.zone, c.action.isPadStick || c.action.stickKeys != nil {
+                let localCenter = CGPoint(x: CGFloat(c.nx) * area.width, y: CGFloat(c.ny) * area.height)
+                let rect = BCDFloatingStick.customZone(center: localCenter, w: CGFloat(z.w), h: CGFloat(z.h),
+                                                       ox: CGFloat(z.ox ?? 0), oy: CGFloat(z.oy ?? 0), screen: area.size)
+                if rect.offsetBy(dx: area.minX, dy: area.minY).contains(p) { return true }
+            }
         }
         // madeira-bcd (Porthole port, item 9): with floating sticks (BCDTouchFeel.floatingSticks, the in-game menu's touch settings; off by
         // default) a controller stick also takes a touch in its zone (BCDFloatingStick.zone); a control there keeps its own (BCDTouchLayer).
@@ -3100,7 +3320,7 @@ enum TouchControlsHost {
     private static var window: ControlsWindow?
 
     static func attach() {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scenes = UIApplication.shared.bcdAppScenes
         guard let scene = scenes.first(where: { $0.activationState == .foregroundActive })
                         ?? scenes.first else { return }
         if window == nil {
@@ -3115,14 +3335,25 @@ enum TouchControlsHost {
             w.windowLevel = .normal + 101
             w.backgroundColor = .clear
             w.isHidden = false        // deliberately never made key
-            let host = UIHostingController(rootView: TouchControlsOverlay())
+            let host = ControlsHostingController(rootView: TouchControlsOverlay())
             host.view.backgroundColor = .clear
             w.rootViewController = host
             window = w
         }
         window?.frame = scene.coordinateSpace.bounds
+        if SystemGestures.deferEdgesOptIn {
+            window?.rootViewController?.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+        }
         fputs("[controls] ml644 overlay attached frame=\(window?.frame ?? .zero) " +
               "controls=\(TouchControlsModel.shared.controls.count)\n", stderr)
+    }
+}
+
+/// build 1006 (GC6A28): opt-in screen edge gesture deferral on ControlsWindow's hosting controller
+/// when env.MADEIRA_DEFER_EDGES = 1 (default off; leaves system gestures untouched otherwise).
+private final class ControlsHostingController: UIHostingController<TouchControlsOverlay> {
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+        SystemGestures.deferEdgesOptIn && TouchControlsModel.shared.visible ? .all : []
     }
 }
 
@@ -3132,6 +3363,7 @@ struct TouchControlsOverlay: View {
     @ObservedObject private var feel = BCDTouchFeelModel.shared   // madeira-bcd (round 604): the controls hide when no finger has been on them for the time the player chose
     @ObservedObject private var fold = FoldTabletop.shared
     @State private var pinchBase: Double?
+    @State private var groupPinchBases: [UUID: Double] = [:]
 
     var body: some View {
         GeometryReader { geo in
@@ -3224,16 +3456,29 @@ struct TouchControlsOverlay: View {
     /// BCD (2026-10-18): BCD's bar and editor (BCDTouchLive.swift).
     private var topBar: some View { BCDTouchChromeLive() }
 
-    /// Pinch anywhere scales the SELECTED control. With nothing selected it does
-    /// nothing rather than guessing which one you meant.
+    /// Pinch anywhere to scale the selected control or selected group.
     private var scalePinch: some Gesture {
         MagnificationGesture()
             .onChanged { v in
+                if m.editing && m.selectedIDs.count > 1 {
+                    if groupPinchBases.isEmpty {
+                        groupPinchBases = Dictionary(uniqueKeysWithValues: m.controls
+                            .filter { m.selectedIDs.contains($0.id) && $0.locked != true }
+                            .map { ($0.id, $0.scale) })
+                    }
+                    var updated = m.controls
+                    for i in updated.indices {
+                        guard let base = groupPinchBases[updated[i].id] else { continue }
+                        updated[i].scale = BCDTouchGeometry.clampScale(base * Double(v))
+                    }
+                    if updated != m.controls { m.controls = updated }
+                    return
+                }
                 guard m.editing, let i = m.index(of: m.selected), m.controls[i].locked != true else { return }
                 if pinchBase == nil { pinchBase = m.controls[i].scale }
                 m.controls[i].scale = min(max((pinchBase ?? 1) * Double(v), 0.5), 3.0)
             }
-            .onEnded { _ in pinchBase = nil }
+            .onEnded { _ in pinchBase = nil; groupPinchBases = [:] }
     }
 }
 

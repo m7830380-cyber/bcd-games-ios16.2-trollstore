@@ -20,7 +20,10 @@ optionally today (Chromium loads dxva2 for video), so each is opt-in, as wer-opt
 from pathlib import Path
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 root = Path(__file__).resolve().parents[2]
 ok = True
@@ -187,10 +190,14 @@ if (wine / 'dlls/msi/Makefile.in').exists():
               re.search(r'^MODULE\s*=\s*%s\.dll$' % n, mk, re.M) and
               all((shipdir / (i + '.dll')).exists() or re.search(r'\b%s\b' % i, want) or i in EA5 or i in ('uuid', 'dxguid', 'strmiids')
                   for i in imports))   # want: the DLLs this script builds and ships under their own name (cabinet)
+# Round 707 (agents A1 S2, S1 S8, G2 S19): the EA games started through Steam (EASteamLauncher.exe -> the EA app) carry the EA app's own set.
+EA707 = ('battlefield-4', 'mass-effect-andromeda', 'need-for-speed-2015', 'need-for-speed-heat', 'star-wars-jedi-fallen-order', 'the-sims-4',
+         'mass-effect-legendary-edition', 'unravel', 'fifa-22')
 launchers = (root / 'app/Madeira/BCDLaunchers.swift').read_text()
 check('only the EA app\'s launcher entry names them',
       launchers.count('"env.MADEIRA_OPTIN_DLLS = msi,mspatcha,odbccp32,sxs,rstrtmgr,dxva2"') == 1 and
-      not any('mspatcha' in json.dumps(r) for r in recs['rules'] if r['id'] not in ('hearts-of-iron-iv', 'brawlhalla', 'need-for-speed-most-wanted-2012')))   # round 677 (A1 S2): NFS 2012's EA background service runs with the EA app's set   # night round 2026-11-11 (G5 S11): the Paradox launcher's installer needs the same set; round 668 (N007): Brawlhalla's Adobe AIR.dll imports msi.dll
+      not any('mspatcha' in json.dumps(r) for r in recs['rules'] if r['id'] not in ('hearts-of-iron-iv', 'brawlhalla', 'need-for-speed-most-wanted-2012')
+              + EA707))   # round 677 (A1 S2): NFS 2012's EA background service runs with the EA app's set   # night round 2026-11-11 (G5 S11): the Paradox launcher's installer needs the same set; round 668 (N007): Brawlhalla's Adobe AIR.dll imports msi.dll
 policy = (root / 'app/Madeira/GameRecommendationsList.swift').read_text()
 check('RecommendationsPolicy lets a downloaded list name oledlg, fwpuclnt and sensapi',
       '["oledlg", "fwpuclnt", "sensapi", "ddraw"].contains($0)' in policy and 'wmadmod, or oledlg, fwpuclnt, sensapi' in policy)
@@ -318,8 +325,65 @@ check('auto-tune has paradox-launcher-installer-msi: the five msi DLLs, only for
 check('its fixture proves it', '"paradox-launcher-installer-msi"' in (root / 'tests/fixtures/autotune/paradox-launcher-wiutil-qzb4qb-2026-11-08.expect').read_text())
 check('RecommendationsPolicy lets a downloaded list name the new libraries and combase',
       '["msvcp_win", "bluetoothapis", "gameinput", "ntdsapi", "mfplay", "avicap32", "coremessaging", "combase"].contains($0)' in policy
-      and 'or msvcp_win, bluetoothapis, gameinput, ntdsapi, mfplay, avicap32, coremessaging, combase, or dxcompiler, or mscms, or wined3d")' in policy
+      and 'or msvcp_win, bluetoothapis, gameinput, ntdsapi, mfplay, avicap32, coremessaging, combase, or dxcompiler, mscms, or sapi, or windows.gaming.ui.gamebar, or wined3d")' in policy
       and '$0 == "wined3d"' in policy)
+check('SAPI builds as an optional 64-bit DLL and may be named by a recommendation',
+      'sapi' in names and '$0 == "sapi"' in policy)
+check('SAPI links in the registered Speech/Common path and skips the flat farm',
+      'madeira_link_sapi_optin(fm, sys32Dir, sapiSource, wantSAPI)' in blk
+      and 'if ([name isEqualToString:@"sapi"]) continue;' in blk)
+sapi = rules_by_id.get('pentiment-speech-sapi-optin')
+check('Pentiment has a scoped SAPI rule with a matching real log',
+      sapi and sapi['lines'] == ['env.MADEIRA_OPTIN_DLLS = sapi']
+      and 'pentiment-speech-sapi-optin' in (root / 'tests/fixtures/autotune/pentiment-speech-missing-sapi-2026-12-02.expect').read_text())
+
+if sys.platform == 'darwin' and shutil.which('clang'):
+    function = re.search(r'static BOOL madeira_link_sapi_optin\(.*?\n\}', bridge, re.S)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / 'sapi-path'
+        harness = '#import <Foundation/Foundation.h>\n' + function.group() + r'''
+int main(int argc, char **argv)
+{
+    @autoreleasepool {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *root = [NSString stringWithUTF8String:argv[1]];
+        NSString *sys = [root stringByAppendingPathComponent:@"system32"];
+        NSString *src = [root stringByAppendingPathComponent:@"New.app/arm64ec-windows/sapi-optin.dll"];
+        NSString *old = [root stringByAppendingPathComponent:@"Old.app/arm64ec-windows/sapi-optin.dll"];
+        NSString *dst = [sys stringByAppendingPathComponent:@"Speech/Common/sapi.dll"];
+        NSData *file = [@"payload" dataUsingEncoding:NSUTF8StringEncoding];
+        [fm createDirectoryAtPath:src.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        if (![file writeToFile:src atomically:YES]) return 1;
+        if (madeira_link_sapi_optin(fm, sys, src, NO) || [fm fileExistsAtPath:sys]) return 2;
+        if (!madeira_link_sapi_optin(fm, sys, src, YES) ||
+            ![[fm destinationOfSymbolicLinkAtPath:dst error:nil] isEqualToString:src]) return 3;
+        if (madeira_link_sapi_optin(fm, sys, src, NO) || [fm destinationOfSymbolicLinkAtPath:dst error:nil]) return 4;
+        if (![file writeToFile:dst atomically:YES]) return 5;
+        if (madeira_link_sapi_optin(fm, sys, src, YES) || madeira_link_sapi_optin(fm, sys, src, NO) ||
+            [fm destinationOfSymbolicLinkAtPath:dst error:nil] ||
+            ![[NSData dataWithContentsOfFile:dst] isEqualToData:file]) return 6;
+        if (![fm removeItemAtPath:dst error:nil] ||
+            ![fm createSymbolicLinkAtPath:dst withDestinationPath:@"user-library.dll" error:nil]) return 7;
+        if (madeira_link_sapi_optin(fm, sys, src, YES) || madeira_link_sapi_optin(fm, sys, src, NO) ||
+            ![[fm destinationOfSymbolicLinkAtPath:dst error:nil] isEqualToString:@"user-library.dll"]) return 8;
+        if (![fm removeItemAtPath:dst error:nil] ||
+            ![fm createSymbolicLinkAtPath:dst withDestinationPath:old error:nil]) return 9;
+        if (!madeira_link_sapi_optin(fm, sys, src, YES) ||
+            ![[fm destinationOfSymbolicLinkAtPath:dst error:nil] isEqualToString:src]) return 10;
+    }
+    return 0;
+}
+'''
+        b = subprocess.run(['clang', '-fobjc-arc', '-x', 'objective-c', '-', '-framework', 'Foundation', '-o', str(exe)],
+                           input=harness, capture_output=True, text=True)
+        check('the production SAPI link helper compiles on macOS', b.returncode == 0)
+        if b.returncode:
+            print(b.stderr[-1800:])
+        else:
+            result = subprocess.run([str(exe), tmp], capture_output=True, text=True)
+            check('SAPI opt-in installs and removes its own link but preserves user files and links', result.returncode == 0)
+            if result.returncode:
+                print('     link harness exit status', result.returncode)
 # the catalog note names them
 check('the catalog note names the libraries and combase', 'msvcp_win (DRAGON BALL FighterZ' in gen and 'combase is the second name BCD ships for every game' in gen)
 wf = (root / '.github/workflows/build-ipa.yml').read_text()

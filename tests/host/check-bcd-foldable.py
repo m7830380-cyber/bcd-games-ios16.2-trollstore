@@ -3,6 +3,7 @@
 # Copyright 2026 thebcd69 (BCD)
 # BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
 # Portions copyright 2026 Paulo Eduardo Correa (pauloec): the native iPhone Duo interface (Liquid Glass, system tabs, controller navigation, Windows desktop on Home), from thebcd69/bcd-games pull request #43; GPL-3.0-only, modified for BCD in November 2026. See THIRD-PARTY-NOTICES.md.
+# Modified by BCD on 2026-12-03 to protect touch selection in the expanded system sidebar.
 """Experimental support for the foldable iPhone, iPhone Duo (BCDFoldable.swift, BCDFoldableLive.swift, BCDFoldableSettings.swift).
 
 Owner's rule (2026-10-25): nothing that works today may change. Every new behaviour runs only on the foldable model (its
@@ -92,7 +93,9 @@ check("the game view's hook tests the gate first and sits at the end of the layo
       and content.count("BCDFoldableLive.layoutPass") == 1)
 check("... and the rest of that layout pass is as it was, but for the tabletop pose (the fold read first, the compositor frame from the game's region)",
       "    override func layoutSubviews() {\n        super.layoutSubviews()\n        if let w = window {\n            FoldTabletop.shared.update()\n            applyDisplayMode(reason: \"layout\")\n"
-      "            let full = convert(surfaceArea, to: w)\n" in content)
+      "            if tvNote != nil { updateTVNote() }\n            let full = compositorFrame(in: w)\n" in content
+      # TV mode (2026-11-26, BCDTVOutputLive.swift): without an external display the compositor frame is still the game's region
+      and "        if let tv = BCDTVOutputLive.window { return tv.bounds }\n        return convert(surfaceArea, to: w)\n" in content)
 # the tabletop pose (iPhone Duo; thebcd69/bcd-games#31): gated like the rest, the hinge API only where the SDK has it
 fold_class = content[content.index("@MainActor final class FoldTabletop"):content.index("// SwiftUI-hosted placeholder: geometry + touch input only.")]
 outside = re.sub(r"#if BCD_SDK_IOS27_1.*?#endif", "", fold_class, flags=re.S)
@@ -138,7 +141,7 @@ check("only a touchpad gesture counts its own fingers; every other gesture count
 handlers = {ph: content[content.index(f"override func touches{ph}("):] for ph in ("Began", "Moved", "Ended", "Cancelled")}
 check("each touch handler passes a touchpad gesture by the touch-to-mouse gate, Tap to click and Windows touch, to the trackpad path",
       all(f"guard let touches = pad ? touches : tmgFilter(touches, .{ph.lower()}) else {{ return }}" in handlers[ph][:1300]
-          and "&& !pad {" in handlers[ph][:1300] and "guard pad || desktopMode || !InputSettings.shared.directTouch else {" in handlers[ph][:1300]
+          and "&& !pad && !onTV {" in handlers[ph][:1300] and "guard pad || onTV || desktopMode || !InputSettings.shared.directTouch else {" in handlers[ph][:1300]
           for ph in handlers))
 check("a touchpad gesture starts in touchesBegan and ends with its last finger, or on a cancel",
       "if !padGesture && padBegins(touches, event) { padGesture = true }" in handlers["Began"][:1300]
@@ -180,10 +183,26 @@ check("the follower reads no UIScreen.main and asks for no orientation or geomet
 
 # ---------------------------------------------------------------- 5. as before
 plist = plistlib.loads((APP / "Info.plist").read_bytes())
-check("Info.plist is as it was: three orientations, no UIRequiresFullScreen, no iPad orientation key, no scene manifest",
+# TV mode (2026-11-26, BCDTVOutput.swift): the scene manifest names only the external display's scene; the app's own scene keeps
+# what SwiftUI makes, one scene, as without a manifest.
+manifest = plist.get("UIApplicationSceneManifest", {})
+check("Info.plist is as it was: three orientations, no UIRequiresFullScreen, no iPad orientation key, and a scene manifest with only the TV's scene",
       plist["UISupportedInterfaceOrientations"] == ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]
-      and "UIRequiresFullScreen" not in plist and "UISupportedInterfaceOrientations~ipad" not in plist and "UIApplicationSceneManifest" not in plist)
+      and "UIRequiresFullScreen" not in plist and "UISupportedInterfaceOrientations~ipad" not in plist
+      and manifest.get("UIApplicationSupportsMultipleScenes") is False
+      and list(manifest.get("UISceneConfigurations", {})) == ["UIWindowSceneSessionRoleExternalDisplayNonInteractive"])
 pbx = (R / "app/Madeira.xcodeproj/project.pbxproj").read_text()
+tv_out = (APP / "BCDTVOutput.swift").read_text()
+madeira_app = (APP / "MadeiraApp.swift").read_text()
+preview_app = (R / "app/BCDPreview/BCDPreviewApp.swift").read_text()
+check("iOS 27 TV mode registers UISceneAccessory.externalNonInteractive without generated scene manifest",
+      "INFOPLIST_KEY_UIApplicationSceneManifest_Generation" not in pbx
+      and "@available(iOS 27.0, *)" in tv_out
+      and "UISceneAccessory" in tv_out
+      and ".externalNonInteractive(sceneConfiguration:" in tv_out
+      and "config.delegateClass = BCDTVSceneDelegate.self" in tv_out
+      and "BCDTVAccessoryBridge()" in madeira_app
+      and "BCDTVAccessoryBridge()" in preview_app)
 check("the Xcode project builds the four files", all(f"{n} in Sources" in pbx and pbx.count(n) >= 4
                                                     for n in ("BCDFoldable.swift", "BCDFoldableLive.swift", "BCDFoldableSettings.swift", "BCDFoldableUI.swift")))
 check("the device families are as they were", pbx.count('TARGETED_DEVICE_FAMILY = "1,2";') >= 1)
@@ -198,6 +217,13 @@ check("no Madeira in what a person reads", "Madeira" not in strings)
 # to "Update" and leaves the controller's name out; a bar that fits is the bar it always was (the inner display, pixel for
 # pixel in the simulator, 2026-11-20).
 fe = (APP / "BCDFrontEnd.swift").read_text()
+arcade_rail = fe.split("private var rail: some View {", 1)[1].split("private func button(_ item: BCDDuoTab)", 1)[0]
+check("Arcade centers the four navigation controls on either axis",
+      "ForEach(BCDDuoTab.allCases)" in arcade_rail and "alignment: .center" in arcade_rail
+      and "HStackLayout" in arcade_rail and "VStackLayout" in arcade_rail
+      and "Spacer(" not in arcade_rail and 'Text("BCD")' not in arcade_rail)
+check("the root tap recognizer only handles a handoff from the controller outside gameplay",
+      ".simultaneousGesture(TapGesture().onEnded { focus.touched() }, isEnabled: focus.controllerActive && !store.inGame)" in fe)
 check("the top bar measures itself and the screen under it",
       ".onGeometryChange(for: CGFloat.self) { $0.size.width } action: { topBarWidth = $0; fitTopBar() }" in fe
       and ".onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shellWidth = $0; fitTopBar() }" in fe)
@@ -208,9 +234,19 @@ check("what the bar holds re-measures it (a controller, JIT, the Downloads badge
       all(f".onChange(of: {k}) {{ _, _ in topBarNeeds = 0 }}" in fe for k in ("focus.controllerActive", "store.system.jit", "store.downloads.isEmpty")))
 check("tight: the short update chip, no memory chip, no controller name; the upright phone's title bar is never tight",
       "statusChips(tight: topBarTight)" in fe and "statusChips(tight: false)" in fe
+      and "statusChips(tight: Bool)" in fe
       and "BCDUpdateChip(compact: (layout == .phonePortrait && system.jit != .on) || tight)" in fe
-      and "if layout != .phonePortrait, !tight, let name = system.controllerName {" in fe
-      and "if layout == .pad, !tight, let limit = system.memoryLimitBytes {" in fe)
+      and "if layout != .phonePortrait, !tight, let name = system.controllerName" in fe
+      and "if layout == .pad && !tight { memoryChip }" in fe)
+arcade_bar = fe[fe.index("private var editionStatusBar:"):fe.index("private func editionShoulder(")]
+check("Arcade wraps whole status items to the trailing edge and shows both JIT and Memory on phones",
+      "BCDArcadeFlow(trailing: true, gap: 8)" in fe
+      and "jitChip" in arcade_bar and "memoryChip" in arcade_bar
+      and "memoryLimitBytes" in fe and "if layout" not in arcade_bar)
+check("on Duo both Arcade status labels get intrinsic space outside the native action toolbar",
+      "BCDArcadeFlow(trailing: true, gap: 8) {\n                            arcadeStatus" in fe
+      and "jitStatus.labelStyle(.titleAndIcon).fixedSize()" in fe
+      and '.accessibilityIdentifier("bcd.status.memory")' in fe)
 check("the Duo interface's update chip sits outside the system's shared glass on iOS 26 (it could hardly be read there)",
       "ToolbarItem(placement: .primaryAction) {\n                        BCDUpdateChip { settingsSection = .updates; settingsRequest += 1; select(.settings) }\n                    }\n                    .sharedBackgroundVisibility(.hidden)" in fe
       and "if #available(iOS 26.0, *) {" in fe)

@@ -417,11 +417,15 @@ struct LibraryEntry: Codable, Identifiable {
     /// entry itself says nothing (startServices unset).
     static let rockstarLauncherPrograms: Set<String> = ["playgtav.exe", "playrdr2.exe", "rdr2.exe", "rdr2launcher.exe", "playgtaiv.exe",
                                                        "rockstar-games-launcher.exe"]
+    var canUseRockstarServicesSetting: Bool {
+        startServices == nil && steamAppID == nil && desktop != true
+            && Self.rockstarLauncherPrograms.contains(launchWindowsPath.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map { $0.lowercased() } ?? "")
+    }
     var wantsRockstarServices: Bool {
-        guard startServices == nil, steamAppID == nil, desktop != true,
-              Self.rockstarLauncherPrograms.contains(launchWindowsPath.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map { $0.lowercased() } ?? "")
-        else { return false }
-        return (MadeiraConfig.gameValue("env.MADEIRA_ROCKSTAR_LOCAL_SERVICES") ?? MadeiraConfig.get("env.MADEIRA_ROCKSTAR_LOCAL_SERVICES")) == "1"
+        guard canUseRockstarServicesSetting else { return false }
+        let key = "env.MADEIRA_ROCKSTAR_LOCAL_SERVICES"
+        let entryValue = MadeiraConfig.parse(config ?? "")[key].flatMap { $0.isEmpty ? nil : $0 }
+        return (MadeiraConfig.gameValue(key) ?? entryValue ?? MadeiraConfig.get(key)) == "1"
     }
     /// ml1163: where startServices writes its batch file, one per entry.
     var servicesScriptPath: String { "C:\\bcd-games\\\(id.uuidString).bat" }
@@ -589,17 +593,21 @@ struct LibraryEntry: Codable, Identifiable {
                 throw LibraryError.message("Pick a working folder that exists on drive C:, for example C:\\Games\\Some Game.")
             }
         }
-        // validate() is the last step of a launch that can refuse it
-        // (ContentView.launchLibraryEntry), so the services batch is written
-        // here: a batch that cannot be written stops the launch with a message.
-        if let script = servicesScript {
-            guard let url = Self.hostURL(ofWindowsPath: servicesScriptPath) else { return }
-            do {
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try script.write(to: url, atomically: true, encoding: .utf8)
-            } catch {
-                throw LibraryError.message("\(servicesScriptPath) could not be saved: \(error.localizedDescription)")
-            }
+        // The local Rockstar option can come from the launch profile or Auto-Tune.
+        // ContentView prepares that batch once the effective profile is exported.
+        if !canUseRockstarServicesSetting { try prepareServicesScript() }
+    }
+
+    func prepareServicesScript() throws {
+        guard let script = servicesScript else { return }
+        guard let url = Self.hostURL(ofWindowsPath: servicesScriptPath) else {
+            throw LibraryError.message("\(servicesScriptPath) is unavailable.")
+        }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try script.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            throw LibraryError.message("\(servicesScriptPath) could not be saved: \(error.localizedDescription)")
         }
     }
 
@@ -714,7 +722,11 @@ struct LibraryEntry: Codable, Identifiable {
         }
         // madeira-bcd (round 602): DXMT's Direct3D 9 is a 64-bit Direct3D 9 game's default when its folder shows nothing of Direct3D 11, DXGI or
         // Direct3D 12 (BCDGraphicsDefaults.swift); the game's own env.MADEIRA_D3D9_X64 line, read just above, always wins.
+        // Round 714 (A1 S2; N5CYTD, T2TYGT on iPhone19,4): the log is written synchronously, so the last of these names the step a start
+        // that vanished was in.
+        LogStore.shared.log("[launch-step] d3d9-x64 begin")
         BCDGraphicsDefaults.applyD3D9X64(for: self)
+        LogStore.shared.log("[launch-step] game-setup begin")
         BCDGameSetup.prepare(self)   // madeira-bcd (round 604): the game's Windows version, Wine desktop settings and fixes, before the wineserver exists (BCDGameSetup/BCDGameSetupLaunch.swift)
         fputs("[frontend] launch profile applied\n", stderr)
         if usesLaunchOptions {
@@ -844,6 +856,11 @@ final class LibraryModel: ObservableObject {
     // exited with a Windows error (wine_crash_exit_status, WineProcessBridge.m).
     // MADEIRA_EXIT_REPORT=0 returns to the library without a message.
     private var quitRequested = false
+    /// madeira-bcd (round 707, G1-S15; Hollow Knight DEQCHZ): a game that ignores Close. When the player first asked to close, when they chose
+    /// "End the game now", and what is offered now (SessionForceEnd.swift). The menu's quit row reads `forceEnd`.
+    private var quitRequestedAt: Date?
+    private var forceEndAskedAt: Date?
+    @Published private(set) var forceEnd = SessionForceEnd.Phase.none
     /// madeira-bcd (round 577, GTA IV freeze): the program's exit code when the library itself ended the session
     /// because the engine never reported the program's end (watchProgramEnd); nil otherwise.
     private var endedByWatch: Int32?
@@ -1387,6 +1404,7 @@ final class LibraryModel: ObservableObject {
         desktopCloseError = nil
         if BCDDuoFeatures.active { winios_compositor_set_backgrounded(desktopHome ? 1 : 0) }   // native Duo interface: the desktop may run behind BCD Home
         quitRequested = false
+        quitRequestedAt = nil; forceEndAskedAt = nil; forceEnd = .none
         endedByWatch = nil; endWatchNote = ""
         endedByDockGame = false; dockEndNote = ""; dockFailedAt = nil; endedByDockFailure = nil; endedByDockShortExit = nil
         // round 624 (agent D2 S3/S7): only what ends after this moment, only on the Windows desktop
@@ -1446,6 +1464,7 @@ final class LibraryModel: ObservableObject {
         BCDHUDState.shared.sessionBegan(entry)   // madeira-bcd: the performance HUD this session takes (BCDHUDLive.swift): the game's own, an old overlay switch carried over, or the choice for every game (Off unless chosen)
         BCDFeelLive.sessionBegan(entry)   // madeira-bcd (round 604): the game's saved menu settings (touch feel, picture filter, cooling, pointer ...), BCDSessionFeelLive.swift; a game with none saved changes nothing
         BCDSessionRecorder.sessionBegan(entry)   // madeira-bcd: the frame statistics start and the open-session marker is written (BCDSessionRecorderLive.swift)
+        BCDSteamDesktopLive.sessionBegan(entry)   // madeira-bcd (branch steam-client, M1): a Steam for Windows session starts its log watch; any other session, nothing
         if remember { var played = entry; played.lastPlayed = Date(); save(played) }
         launchDismissLogged = false
         DockStartScreen.shared.begin(dock, at: launchStarted)
@@ -1485,6 +1504,7 @@ final class LibraryModel: ObservableObject {
             watchOpenURL()
             watchDesktopExits()
             watchDesktopClose()
+            watchForceEnd()   // round 707 (G1-S15): the last watch, so the older watches keep their places
         } else if sawProcess && wineserver_is_running() == 0 { finish() }
         // The first frame gives Aspect and Fill height the drawable's shape.
         if current != nil, !laidOutAfterFirstPresent, madeira_get_present_count() != MetalBackedView.presentCountAtLaunch {
@@ -1612,7 +1632,7 @@ final class LibraryModel: ObservableObject {
 
     /// The view controller a question goes on: the front scene's key window's, past what it already presents.
     private static func topController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scenes = UIApplication.shared.bcdAppScenes
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
         var top = scene?.keyWindow?.rootViewController
         while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
@@ -1738,6 +1758,50 @@ final class LibraryModel: ObservableObject {
             DispatchQueue.global(qos: .userInitiated).async { wine_session_abandon() }
         }
     }
+    /// madeira-bcd (round 707, G1-S15; Hollow Knight DEQCHZ: Unity's Mono waits for a thread at shutdown and the game never ends; 31 of 330
+    /// archive logs with a close request show no return to the library a minute later): the player asked to close and the session is
+    /// still up 45 s later. The session line says what to do and the menu's quit row becomes "End the game now" (endGameNow). Only a
+    /// game that is showing: not the Windows desktop (watchDesktopClose ends it its own way), not a start under way. Nothing here
+    /// ends anything; a game that closes meanwhile goes through finish() as always.
+    private func watchForceEnd() {
+        guard let asked = quitRequestedAt, SessionForceEnd.applies(desktop: activeEntry?.desktop == true, launching: launching) else { return }
+        let sinceClose = -asked.timeIntervalSinceNow
+        let phase = SessionForceEnd.phase(sinceClose: sinceClose, sinceEnd: forceEndAskedAt.map { -$0.timeIntervalSinceNow }, sessionUp: true)
+        guard phase != forceEnd else { return }
+        forceEnd = phase
+        switch phase {
+        case .offered:
+            LogStore.shared.log("[force-end] the game is still up \(Int(sinceClose)) s after Close; End the game now is offered")
+            sessionMessage = SessionForceEnd.offerWords
+        case .stuck:
+            LogStore.shared.log("[force-end] the session is still up \(Int(SessionForceEnd.recoverAfter)) s after the player ended the game; only closing BCD is left", level: .error)
+            sessionMessage = SessionForceEnd.stuckWords
+        case .none, .ending:
+            break
+        }
+    }
+
+    /// The player chose "End the game now" (the menu's quit row, offered by watchForceEnd). It ends the session the way the Dock's game-end watch does
+    /// once nothing of the game is left (wine_session_dock_game_quit: the engine's end work runs, the status is the player's quit and not a crash,
+    /// so no error box and auto-tune reads a quit): the wineserver stops, poll() then finds the session over and finish() returns to the library,
+    /// which also clears the open-session marker (BCDSessionRecorder.sessionEnded), so the next start is no crash question. If the session is still
+    /// up 10 s later, watchForceEnd says so. Nothing is killed from here.
+    func endGameNow() {
+        guard current != nil, forceEnd == .offered, let asked = quitRequestedAt else { return }
+        var names = [CChar](repeating: 0, count: 256)
+        let running = Int(madeira_live_user_processes(&names, Int32(names.count)))
+        let list = String(decoding: names.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        LogStore.shared.log(SessionForceEnd.logLine(secondsAfterClose: Int(-asked.timeIntervalSinceNow), running: running, names: list))
+        forceEndAskedAt = Date()
+        forceEnd = .ending
+        sessionMessage = SessionForceEnd.endingWords
+        menu = false
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ended = wine_session_dock_game_quit(0)
+            LogStore.shared.log("[force-end] the engine's end work " + (ended == 1 ? "ran" : "had nothing to do (the session was already over)"))
+        }
+    }
+
     /// madeira-bcd (round 579, BCD Dock: the game died and the session stayed open): a Dock session's initial program is
     /// Wine's desktop, which never ends by itself on iOS, so a game that crashed left its dead desktop on the screen for
     /// good (Dying Light 32FEAT, The Binding of Isaac VV5NHZ). Only a Dock session, only after the game was seen
@@ -1794,6 +1858,10 @@ final class LibraryModel: ObservableObject {
                 // (no error box, and auto-tune reads the end as the player's quit).
                 DispatchQueue.global(qos: .userInitiated).async { _ = wine_session_dock_game_quit(Int32(bitPattern: status)) }
             }
+        case .cleanExitAfterHostCrash(let file, let lived):
+            endedByDockGame = true
+            LogStore.shared.log("[dock-clean-end] \(file) quit normally after \(Int(lived)) s and the Dock host crashed during shutdown. Ending the session.")
+            DispatchQueue.global(qos: .userInitiated).async { _ = wine_session_dock_game_quit(0) }
         }
     }
     /// madeira-bcd (round 580, BCD Dock: the launch failed and no game ran): the host finished with a failure and Valve's
@@ -1924,6 +1992,7 @@ final class LibraryModel: ObservableObject {
         BCDPauseLive.resume()   // madeira-bcd (round 604): a paused game could not answer Alt+F4; nothing when it is not paused
         LibraryKeyboard.hide()
         quitRequested = true
+        if quitRequestedAt == nil { quitRequestedAt = Date() }   // round 707: the first Close starts the 45 s (watchForceEnd)
         // Ask the application to close (Alt+F4) through the normal input queue,
         // so it can save; the surface stays up until the native session ends.
         winios_post_key(0x12, 1); winios_post_key(0x73, 1)
@@ -1944,8 +2013,11 @@ final class LibraryModel: ObservableObject {
     func saveCurrentProfile() {
         let controls = TouchControlsModel.shared
         if let id = current, var entry = entries.first(where: { $0.id == id }) {
-            entry.controls = controls.controls
-            if ControlPresetsModel.enabled { entry.controlLayout = controls.layoutID }
+            let controlsChanged = entry.controls != nil || controls.controls != savedControls || controls.layoutID != savedLayout
+            if controlsChanged {
+                entry.controls = controls.controls
+                if ControlPresetsModel.enabled { entry.controlLayout = controls.layoutID }
+            }
             entry.touchControls = controls.visible
             entry.fpsMode = fpsMode; entry.performance = performance
             entry.overlayFields = overlayFields
@@ -1982,6 +2054,7 @@ final class LibraryModel: ObservableObject {
     private func finish() {
         let returnHome = BCDDuoFeatures.active && quitRequested && activeEntry?.desktop == true
         BCDSessionRecorder.sessionEnded()   // madeira-bcd: the [session] summary line, and the open-session marker goes (BCDSessionRecorderLive.swift)
+        BCDSteamDesktopLive.sessionEnded()   // madeira-bcd (branch steam-client, M1): a Steam for Windows session's last lines, and BCD's own Steam connection may come back; any other session, nothing
         // madeira-bcd: auto-tune reads this session's log afterwards (AutoTune.swift); off, nothing.
         if AutoTune.enabled { autoTuneSessionEnded() }
         // madeira-bcd (round 603): the session's times for "Find where it saves", and, with the game's switch on, its saves backed up (BCDSaveBackups/GameSaveAuto.swift).
@@ -2016,6 +2089,7 @@ final class LibraryModel: ObservableObject {
         controls.editing = false; controls.selected = nil
         controls.controls = savedControls; controls.visible = savedVisible; controls.sizeScale = savedSize
         if ControlPresetsModel.enabled { controls.layoutID = savedLayout }
+        quitRequestedAt = nil; forceEndAskedAt = nil; forceEnd = .none   // round 707 (G1-S15)
         current = nil; activeEntry = nil; menu = false; sessionMessage = ""
         desktopHome = false
         desktopEndsAfter = nil; desktopNotices = []; poolWait = nil
@@ -2115,6 +2189,9 @@ enum GameConfigNotes {
                            + "(and it only changes a program that another program starts, not the one BCD starts first)")
             } else if key == "env.MADEIRA_SPAWN_SWAP", value.trimmingCharacters(in: .whitespaces).isEmpty {
                 out.append("env.MADEIRA_SPAWN_SWAP has no value; write it as env.MADEIRA_SPAWN_SWAP = launcher.exe=game.exe")
+            } else if value.range(of: #"^(?:[+-]?[0-9]+|0[xX][0-9a-fA-F]+)[ \t]+.*\benv\.(?:MADEIRA|BCD)_[A-Z0-9_]+[ \t]*="#,
+                                  options: .regularExpression) != nil {
+                out.append("The value for \(key) appears to contain another setting. Put each setting on its own line.")
             }
         }
         return out
@@ -2738,7 +2815,7 @@ enum LibraryKeyboard {
     static func show() {
         // MADEIRA_FRONTEND_KEYBOARD=0: the game view's own keyboard instead.
         if !MadeiraConfig.flag("MADEIRA_FRONTEND_KEYBOARD") { MetalBackedView.toggleKeyboard(); return }
-        guard window == nil, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }) else { return }
+        guard window == nil, let scene = UIApplication.shared.bcdAppScenes.first(where: { $0.activationState == .foregroundActive }) else { return }
         previous = scene.windows.first(where: { $0.isKeyWindow })
         let w = LibraryKeyboardWindow(windowScene: scene)
         w.windowLevel = .normal + 102; w.backgroundColor = .clear

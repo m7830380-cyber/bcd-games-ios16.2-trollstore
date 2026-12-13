@@ -40,15 +40,19 @@ struct MadeiraApp: App {
         // endpoint when BCD enters the background, which the "audio" background mode would otherwise keep alive.
         BackgroundRun.shared.start()
         LibraryController.duoNavigation = BCDDuoFeatures.active   // the native Duo interface's direction repeat; false everywhere else
+        BCDTVOutputLive.install()   // TV mode (BCDTVOutputLive.swift): a game alone on an external display; nothing runs without one
     }
 
     var body: some Scene {
         WindowGroup {
             // BCD's interface (BCDLiveFrontEnd, shown by ContentView) is the app's only interface.
             ContentView()
+                .modifier(BCDSystemColorSchemeWatcher())
+                .background(BCDTVAccessoryBridge())
                 .modifier(BCDThemeTint())   // BCD Violet (the default) leaves the app's tint as it was; another profile tints the app
                 .modifier(ClaimGamepadEvents())
                 .onAppear {
+                    BCDLiveLogAccess.shared.restore()
                     // External drives (ExternalDrives.swift, from Madeira #464): each saved drive is opened again and linked
                     // as C:\External\<name> and its letter before Wine starts.
                     ExternalDrives.shared.mountAll()

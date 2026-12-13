@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright 2026 thebcd69 (BCD)
 // BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+// Portions copyright 2026 sky9662: multiselect and alignment guides in the touch-control editor, from thebcd69/bcd-games pull request #69
 // Portions copyright 2026 creeper4004: colour profiles and Settings > Appearance, from thebcd69/bcd-games pull request #27; GPL-3.0-only, modified for BCD in November 2026. See THIRD-PARTY-NOTICES.md.
 
 import SwiftUI
@@ -28,6 +29,7 @@ import UIKit
 struct BCDTouchEditorState: Equatable {
     var items: [BCDTouchItem] = []
     var selected: UUID?
+    var selectedIDs: Set<UUID> = []
     var layoutScale = 1.0
     var layouts = BCDTouchLayouts()
     /// The controls' opacity in play, and its range (a library game's own, or the shared one).
@@ -47,6 +49,7 @@ struct BCDTouchEditorState: Equatable {
     func remove(_ id: UUID)
     func setAction(_ id: UUID, _ action: BCDTouchAction)
     func setScale(_ id: UUID, _ scale: Double)
+    func setGroupAverageScale(_ ids: Set<UUID>, _ average: Double)
     /// A locked control cannot be moved, resized or removed until it is unlocked.
     func setLocked(_ id: UUID, _ locked: Bool)
     /// build 666 (issue #45): one press holds the control's key or button, the next lets go (BCDTouchItem.latch).
@@ -59,6 +62,8 @@ struct BCDTouchEditorState: Equatable {
     func setCustomShape(_ id: UUID, _ shape: BCDTouchCustomShape?)
     /// Words drawn on the control in place of its label (cleaned: BCDTouchText); nil or empty: its label again.
     func setCustomText(_ id: UUID, _ text: String?)
+    /// build 1006 (Discord #ideas #1): per-stick dynamic thumbstick zone (nil: standard fixed/floating behavior).
+    func setZone(_ id: UUID, _ zone: BCDTouchZone?)
     func setOpacity(_ value: Double)
     func setLayoutScale(_ value: Double)
     /// What is on screen becomes a new layout of its own (named BCDTouchLayouts.nextName).
@@ -67,6 +72,13 @@ struct BCDTouchEditorState: Equatable {
     func revert()
     /// Ends the edit (edits to a layout of the player's own are kept in it).
     func done()
+}
+
+extension BCDTouchEditorActions {
+    func setGroupAverageScale(_ ids: Set<UUID>, _ average: Double) {
+        ids.forEach { setScale($0, average) }
+    }
+    func setZone(_ id: UUID, _ zone: BCDTouchZone?) {}
 }
 
 // MARK: - The editor
@@ -102,7 +114,14 @@ struct BCDTouchEditor: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if let item = selectedItem, typing == item.id {
+            if state.selectedIDs.count > 1 {
+                let rect = dock(avoiding: nil)
+                groupInspector
+                    .frame(width: rect.width)
+                    .background(BCDTouchPanelBackground())
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .position(x: rect.midX, y: rect.minY + 55)
+            } else if let item = selectedItem, typing == item.id {
                 textCard(item)
             } else if let item = selectedItem {
                 let rect = dock(avoiding: frame(of: item))
@@ -129,12 +148,37 @@ struct BCDTouchEditor: View {
                 .padding(.top, max(insets.top, 6) + 6)
         }
         .frame(width: screen.width, height: screen.height, alignment: .topLeading)
+        .onChange(of: state.selectedIDs) { _, ids in
+            if !ids.isEmpty { layoutsOpen = false }
+        }
         .onChange(of: state.selected) { _, id in
             tab = nil
             typing = nil
             if id != nil { layoutsOpen = false }
         }
         .transaction { $0.animation = nil }
+    }
+
+    private var groupInspector: some View {
+        let chosen = state.items.filter { state.selectedIDs.contains($0.id) }
+        let editable = chosen.filter { !$0.locked }
+        let average = editable.isEmpty ? 1.0 : editable.map(\.scale).reduce(0, +) / Double(editable.count)
+        return VStack(spacing: 10) {
+            HStack {
+                Text("\(chosen.count) selected")
+                    .font(BCDStyle.heading(roomy ? 19 : 16))
+                    .foregroundStyle(BCDStyle.text)
+                Spacer()
+                BCDTouchCloseButton { actions.select(nil) }
+            }
+            BCDTouchSliderRow(title: "Size", value: average, range: BCDTouchGeometry.scaleRange,
+                              text: String(format: "%.1f\u{00D7}", average)) {
+                actions.setGroupAverageScale(state.selectedIDs, $0)
+            }
+            .disabled(editable.isEmpty)
+            .opacity(editable.isEmpty ? 0.45 : 1)
+        }
+        .padding(12)
     }
 
     /// The card the selected control's words are typed in: under the bar, across the middle of the screen, above where the
@@ -268,7 +312,7 @@ enum BCDTouchEditorTab: String, CaseIterable, Identifiable {
         switch action {
         case .key: return .keys
         case .pad: return .controller
-        case .none, .mouseLeft, .mouseRight, .keyStick, .keyboard: return .mouse
+        case .none, .mouseLeft, .mouseRight, .mouseMiddle, .wheelUp, .wheelDown, .keyStick, .keyboard: return .mouse
         }
     }
 }
@@ -431,7 +475,8 @@ struct BCDTouchInspector: View {
 
     private var mouse: some View {
         VStack(alignment: .leading, spacing: 14) {
-            section("Mouse", [("Left click", .mouseLeft), ("Right click", .mouseRight)], wide: true)
+            section("Mouse", [("Left click", .mouseLeft), ("Right click", .mouseRight), ("Middle click", .mouseMiddle),
+                              ("Scroll up", .wheelUp), ("Scroll down", .wheelDown)], wide: true)
             section("Sticks", [("WASD", .keyStick(.wasd)), ("Arrow keys", .keyStick(.arrows))], wide: true)
             section("Other", [("Keyboard", .keyboard), ("Nothing", .none)], wide: true)
         }
@@ -474,11 +519,58 @@ struct BCDTouchInspector: View {
     private var look: some View {
         VStack(alignment: .leading, spacing: 16) {
             if item.action.isStick {
-                note("A stick keeps its ring and its own labels: the ring is where the thumb moves.")
+                dynamicZoneSection
             } else {
                 shapeSection
                 wordsSection
             }
+        }
+    }
+
+    private var dynamicZoneSection: some View {
+        let z = item.ownZone
+        return VStack(alignment: .leading, spacing: 10) {
+            BCDEyebrow(text: "Dynamic thumbstick")
+            note("Touches anywhere inside the dashed zone center the stick under your thumb while playing.")
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("Dynamic zone", isOn: Binding(
+                    get: { z != nil },
+                    set: { on in actions.setZone(item.id, on ? .defaultZone : nil) }
+                ))
+                .font(BCDStyle.label(roomy ? 15 : 13))
+                .tint(BCDTouchPalette.rim)
+                if let active = z {
+                    BCDTouchSliderRow(title: "Zone width", value: active.w, range: BCDTouchZone.widthRange,
+                                      text: "\(Int((active.w * 100).rounded()))%") {
+                        var next = active; next.w = $0; actions.setZone(item.id, next)
+                    }
+                    BCDTouchSliderRow(title: "Zone height", value: active.h, range: BCDTouchZone.heightRange,
+                                      text: "\(Int((active.h * 100).rounded()))%") {
+                        var next = active; next.h = $0; actions.setZone(item.id, next)
+                    }
+                    BCDTouchSliderRow(title: "Horizontal offset", value: active.ox, range: BCDTouchZone.offsetRange,
+                                      text: String(format: "%+.0f%%", active.ox * 100)) {
+                        var next = active; next.ox = $0; actions.setZone(item.id, next)
+                    }
+                    BCDTouchSliderRow(title: "Vertical offset", value: active.oy, range: BCDTouchZone.offsetRange,
+                                      text: String(format: "%+.0f%%", active.oy * 100)) {
+                        var next = active; next.oy = $0; actions.setZone(item.id, next)
+                    }
+                    Toggle("Center follows thumb", isOn: Binding(
+                        get: { active.follow },
+                        set: { on in var next = active; next.follow = on; actions.setZone(item.id, next) }
+                    ))
+                    .font(BCDStyle.label(roomy ? 14 : 12.5))
+                    .tint(BCDTouchPalette.rim)
+                    Toggle("Hide ring until touched", isOn: Binding(
+                        get: { active.hideIdle },
+                        set: { on in var next = active; next.hideIdle = on; actions.setZone(item.id, next) }
+                    ))
+                    .font(BCDStyle.label(roomy ? 14 : 12.5))
+                    .tint(BCDTouchPalette.rim)
+                }
+            }
+            .disabled(item.locked).opacity(item.locked ? 0.45 : 1)
         }
     }
 
@@ -781,7 +873,7 @@ struct BCDTouchLayoutPicker: View {
 /// clear of the notch, the Dynamic Island and the home indicator.
 enum BCDTouchSafeArea {
     @MainActor static func insets() -> EdgeInsets {
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        let windows = UIApplication.shared.bcdAppScenes.flatMap(\.windows)
         let i = (windows.first { $0.isKeyWindow } ?? windows.first)?.safeAreaInsets ?? .zero
         return EdgeInsets(top: i.top, leading: i.left, bottom: i.bottom, trailing: i.right)
     }

@@ -389,8 +389,10 @@ else:
 BRIDGE_H = r'''
 #import <Foundation/Foundation.h>
 #include <unistd.h>
+@SAPI@
 static void run_blocks(NSFileManager *fm, NSString *bundlePath, NSString *prefix, NSString *sys32Dir, BOOL use_arm64ec)
 {
+    const BOOL dualMsiLinked = NO;  /* The notification here concerns only fresh runtime DLL selection. */
 @BLOCK@
 }
 int main(int argc, char **argv)
@@ -405,6 +407,7 @@ int main(int argc, char **argv)
 '''
 new_fresh = cut(bridge, "/* madeira-bcd: env.MADEIRA_WIN64_FRESH = 1 (exactly", "/* madeira-bcd: env.MADEIRA_OPTIN_DLLS = dxva2,evr")
 new_rest = cut(bridge, "/* madeira-bcd: env.MADEIRA_OPTIN_DLLS = dxva2,evr", "/* ml719: REPAIR THE SHELL FOLDERS.")   # the opt-in loop, the kernel32-usd block, the sync / xsec blocks
+sapi_link = cut(bridge, "static BOOL madeira_link_sapi_optin(", "/* The empty system directories wine.inf creates")
 
 
 def derive_old_rest(new):
@@ -443,7 +446,7 @@ if xcrun:
         t = Path(t)
         built = {}
         for tag, blk in (("old", old_rest), ("new", new_fresh + new_rest)):
-            (t / (tag + ".m")).write_text(BRIDGE_H.replace("@BLOCK@", blk))
+            (t / (tag + ".m")).write_text(BRIDGE_H.replace("@SAPI@", sapi_link).replace("@BLOCK@", blk))
             c = subprocess.run(["xcrun", "clang", "-x", "objective-c", "-fobjc-arc", "-Wall", "-Wno-unused-variable", "-framework", "Foundation",
                                 "-o", str(t / tag), str(t / (tag + ".m"))], capture_output=True, text=True)
             check("the %s bridge blocks compile on the host" % tag, c.returncode == 0, c.stderr[-1500:])
@@ -616,7 +619,7 @@ for cand in (root / "wine", Path(os.environ.get("WINE_SRC", "/nonexistent")), Pa
 if wine and patches:
     with tempfile.TemporaryDirectory(prefix="win64-fresh-src-") as t:
         t = Path(t)
-        a = subprocess.run("git -C '%s' archive HEAD dlls libs | tar -x -C '%s'" % (wine, t), shell=True, capture_output=True, text=True)
+        a = subprocess.run("git -C '%s' archive HEAD dlls libs programs | tar -x -C '%s'" % (wine, t), shell=True, capture_output=True, text=True)
         check("the pinned source can be staged with git archive", a.returncode == 0 and (t / "dlls/ntdll/loader.c").is_file(), a.stderr)
         if a.returncode == 0:
             def apply_all():

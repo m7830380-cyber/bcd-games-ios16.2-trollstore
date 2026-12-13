@@ -5,7 +5,9 @@
 // Portions copyright 2026 creeper4004: colour profiles and Settings > Appearance, from thebcd69/bcd-games pull request #27; GPL-3.0-only, modified for BCD in November 2026. See THIRD-PARTY-NOTICES.md.
 
 import SwiftUI
+// Modified by BCD on 2026-12-03 for the Edition settings index and groups.
 import UIKit
+import UniformTypeIdentifiers
 
 // Settings, full screen over the shell (docs/BCD-UI-ARCHITECTURE.md). On a phone on its side
 // and on an iPad the list of sections sits on the left and the chosen section on the right;
@@ -43,6 +45,8 @@ import UIKit
     var custom: [BCDSettingsSection: () -> AnyView] = [:]
     /// A game's page, from Storage's list of games; nil until the game page is wired in.
     var openGame: ((BCDGame) -> Void)? = nil
+    /// Recommended settings' catalog of the list in use (BCDRecommendedCatalogLive.swift); nil in the preview build, which shows a sample.
+    var recommended: (any BCDRecommendedBackend)? = nil
 }
 
 /// B in a section built elsewhere (Accounts, JIT, BCD Dock): the section hands Settings its own
@@ -67,6 +71,7 @@ struct BCDSettingsConfirm: Identifiable {
     var title: String
     var message: String
     var choices: [Choice]
+    var focusCancel = false
 }
 
 /// A long text read in place (a licence): up and down move through it a paragraph at a time.
@@ -352,6 +357,16 @@ struct BCDSettingsReading: Identifiable {
 
     func leaveToList() { leave(selected) }
 
+    var canGoBackFromEdge: Bool {
+        mode == .stacked && pushed && covered == nil && confirm == nil && reading == nil && !controllersShown
+    }
+
+    func backFromEdge() {
+        guard canGoBackFromEdge else { return }
+        if let inner = BCDSettingsSectionBack.shared.inner, inner() { return }
+        leaveToList()
+    }
+
     /// Straight to another section (About's Updates row): it shows, the ring on its first row.
     func go(to section: BCDSettingsSection) { enter(section, first: nil) }
 
@@ -403,7 +418,7 @@ struct BCDSettingsReading: Identifiable {
     func ask(_ question: BCDSettingsConfirm) {
         returnFocus = focus?.focused
         confirm = question
-        setFocus("settings.confirm.0")
+        setFocus("settings.confirm.\(question.focusCancel ? question.choices.count : 0)")
         installButtons()
     }
 
@@ -521,6 +536,7 @@ struct BCDSettingsRoot: View {
                 if layout == .phonePortrait { stacked } else { split }
                 if focus.controllerActive && !focus.hints.isEmpty { hintBar }
             }
+            .accessibilityHidden(model.confirm != nil)
             if let question = model.confirm {
                 BCDSettingsConfirmView(question: question)
             }
@@ -534,6 +550,7 @@ struct BCDSettingsRoot: View {
                     .transition(.opacity)
             }
         }
+        .bcdEdgeBack(when: { model.canGoBackFromEdge }, perform: model.backFromEdge)
         .animation(.easeOut(duration: 0.18), value: model.controllersShown)
         .coordinateSpace(name: BCDFocus.space)
         .environment(\.bcdLayout, layout)
@@ -541,7 +558,7 @@ struct BCDSettingsRoot: View {
         .environmentObject(model)
         .foregroundStyle(BCDStyle.text)
         .tint(BCDStyle.lavender)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(BCDEdition.colorScheme)
         .onAppear {
             model.mode = mode
             model.start(focus: focus, close: close)
@@ -559,7 +576,7 @@ struct BCDSettingsRoot: View {
     private var split: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text("Settings").font(BCDStyle.title(layout == .pad ? 30 : 22))
+                Text("Settings").font(BCDStyle.title(BCDInterfaceDesign.isEdition ? (layout == .pad ? 41 : 27) : (layout == .pad ? 30 : 22)))
                 Spacer(minLength: 12)
                 doneButton
             }
@@ -576,7 +593,10 @@ struct BCDSettingsRoot: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: layout == .pad ? 6 : 3) {
-                    ForEach(model.visibleSections) { section in sidebarRow(section) }
+                    ForEach(model.visibleSections) { section in
+                        if let title = arcadeDirectoryTitle(section) { arcadeDirectoryHeading(title) }
+                        sidebarRow(section)
+                    }
                 }
                 .padding(.leading, layout == .pad ? layout.gutter - 8 : 8).padding(.trailing, 10).padding(.vertical, 8)
             }
@@ -635,7 +655,7 @@ struct BCDSettingsRoot: View {
             } else {
                 VStack(spacing: 0) {
                     HStack {
-                        Text("Settings").font(BCDStyle.title(30))
+                        Text("Settings").font(BCDStyle.title(BCDInterfaceDesign.isEdition ? 42 : 30))
                         Spacer(minLength: 12)
                         doneButton
                     }
@@ -651,8 +671,11 @@ struct BCDSettingsRoot: View {
     private var portraitList: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 10) {
-                    ForEach(model.visibleSections) { section in portraitCard(section) }
+                VStack(spacing: BCDInterfaceDesign.isEdition ? 0 : 10) {
+                    ForEach(model.visibleSections) { section in
+                        if let title = arcadeDirectoryTitle(section) { arcadeDirectoryHeading(title) }
+                        portraitCard(section)
+                    }
                 }
                 .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 20)
             }
@@ -670,20 +693,24 @@ struct BCDSettingsRoot: View {
             HStack(spacing: 14) {
                 Image(systemName: section.symbol)
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(BCDStyle.glow)
+                    .foregroundStyle(BCDInterfaceDesign.isEdition ? AnyShapeStyle(BCDStyle.lavender) : AnyShapeStyle(BCDStyle.glow))
                     .frame(width: 40, height: 40)
-                    .background(BCDStyle.surfaceRaised, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .background(BCDInterfaceDesign.isEdition ? Color.clear : BCDStyle.surfaceRaised, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(section.title).font(BCDStyle.heading(17))
                     Text(section.summary).font(BCDStyle.body(13)).foregroundStyle(BCDStyle.textSoft)
-                        .lineLimit(1).minimumScaleFactor(0.9)
+                        .lineLimit(BCDInterfaceDesign.isEdition ? nil : 1).fixedSize(horizontal: false, vertical: true)
+                        .minimumScaleFactor(0.9)
                 }
                 Spacer(minLength: 6)
                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold)).foregroundStyle(BCDStyle.textSoft)
             }
             .padding(.horizontal, 14).padding(.vertical, 11)
-            .background(BCDStyle.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(BCDStyle.stroke, lineWidth: 1))
+            .background(BCDInterfaceDesign.isEdition ? Color.clear : BCDStyle.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(alignment: .bottom) {
+                if BCDInterfaceDesign.isEdition { Rectangle().fill(BCDStyle.stroke).frame(height: 1) }
+                else { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(BCDStyle.stroke, lineWidth: 1) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -697,8 +724,9 @@ struct BCDSettingsRoot: View {
         Button(action: close) {
             Text("Done").font(BCDStyle.label(16))
                 .padding(.horizontal, 18).frame(height: 36)
-                .background(BCDStyle.surfaceRaised, in: Capsule())
-                .overlay(Capsule().strokeBorder(BCDStyle.stroke, lineWidth: 1))
+                .bcdArcadeGlass(in: Capsule()) {
+                    Capsule().fill(BCDStyle.surfaceRaised).overlay(Capsule().strokeBorder(BCDStyle.stroke))
+                }
         }
         .buttonStyle(.plain)
         .bcdFocusable(BCDSettingsID.done, cornerRadius: 18, action: close)
@@ -713,6 +741,7 @@ struct BCDSettingsRoot: View {
             }
             .foregroundStyle(BCDStyle.lavender)
             .padding(.horizontal, 10).frame(height: 36)
+            .bcdArcadeGlass(in: Capsule()) { Color.clear }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -849,6 +878,7 @@ struct BCDSettingsDetail: View {
         case .dotnet: Self.dotNet(model.backends.dotNet)
         case .logs: Self.logs(model.backends.logs)
         case .feedback: Self.feedback(model.backends.feedback)
+        case .recommended: BCDRecommendedSettings(backend: model.backends.recommendedBackend)
         case .all: Self.allSettings(model.backends.allSettings)
         case .developer: Self.developer(model.backends.developer)
         case .updates: BCDUpdatesSettings()
@@ -938,8 +968,9 @@ struct BCDSettingsGroup<Content: View>: View {
             if let title { BCDEyebrow(text: title).padding(.leading, 4) }
             // A hairline between rows, never above the first (it would cross the card's corners).
             BCDSettingsRows(content: content)   // iOS 16 port: Group(subviews:) needs iOS 18 (iOS16SwiftUICompat.swift)
-                .background(BCDStyle.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(BCDStyle.stroke, lineWidth: 1))
+                .background(BCDStyle.surface, in: RoundedRectangle(cornerRadius: BCDInterfaceDesign.isEdition ? 10 : 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: BCDInterfaceDesign.isEdition ? 10 : 18, style: .continuous)
+                    .strokeBorder(BCDStyle.stroke, lineWidth: 1))
             if let footer {
                 Text(footer)
                     .font(BCDStyle.body(layout == .pad ? 14 : 12.5)).foregroundStyle(BCDStyle.textSoft)
@@ -1038,6 +1069,7 @@ struct BCDSettingsValueRow: View {
     let choices: [BCDSettingsChoice]
     let value: String
     var enabled = true
+    var showsMenuButton = false
     let set: (String) -> Void
     @Environment(\.bcdLayout) private var layout
 
@@ -1053,17 +1085,29 @@ struct BCDSettingsValueRow: View {
             }
         } label: {
             BCDSettingsRowLabel(title: title, note: note, enabled: enabled) {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left").font(.system(size: 11, weight: .bold))
-                        .opacity((index ?? 1) > 0 ? 0.8 : 0.25)
-                    Text(shown)
-                        .font(BCDStyle.label(layout == .pad ? 15 : 14)).foregroundStyle(BCDStyle.lavender)
-                        .multilineTextAlignment(.trailing).lineLimit(2).minimumScaleFactor(0.85)
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
-                        .opacity((index ?? -1) < choices.count - 1 ? 0.8 : 0.25)
+                if showsMenuButton {
+                    HStack(spacing: 6) {
+                        Text(shown).font(BCDStyle.label(layout == .pad ? 15 : 14))
+                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(BCDStyle.lavender)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(BCDStyle.surfaceRaised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(BCDStyle.stroke, lineWidth: 1))
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left").font(.system(size: 11, weight: .bold))
+                            .opacity((index ?? 1) > 0 ? 0.8 : 0.25)
+                        Text(shown)
+                            .font(BCDStyle.label(layout == .pad ? 15 : 14)).foregroundStyle(BCDStyle.lavender)
+                            .multilineTextAlignment(.trailing).lineLimit(2).minimumScaleFactor(0.85)
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
+                            .opacity((index ?? -1) < choices.count - 1 ? 0.8 : 0.25)
+                    }
+                    .foregroundStyle(BCDStyle.textSoft)
+                    .frame(maxWidth: layout == .phonePortrait ? 150 : 230, alignment: .trailing)
                 }
-                .foregroundStyle(BCDStyle.textSoft)
-                .frame(maxWidth: layout == .phonePortrait ? 150 : 230, alignment: .trailing)
             }
         }
         .disabled(!enabled)
@@ -1193,6 +1237,8 @@ struct BCDSettingsConfirmView: View {
             .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(BCDStyle.stroke, lineWidth: 1))
             .padding(24)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
     }
 
     private func button(_ title: String, index: Int, destructive: Bool) -> some View {
@@ -1207,6 +1253,7 @@ struct BCDSettingsConfirmView: View {
         }
         .buttonStyle(.plain)
         .bcdFocusable("settings.confirm.\(index)", cornerRadius: 23, action: answer)
+        .accessibilityIdentifier("settings.confirm.\(index)")
     }
 }
 
@@ -1256,6 +1303,25 @@ struct BCDSettingsReaderView: View {
     }
 }
 
+private func arcadeDirectoryTitle(_ section: BCDSettingsSection) -> String? {
+    guard BCDInterfaceDesign.isEdition else { return nil }
+    return switch section {
+    case .accounts: "Library & launch"
+    case .memory: "Device"
+    case .dotnet: "Windows components"
+    case .logs: "Support & reference"
+    case .updates: "BCD"
+    default: nil
+    }
+}
+
+private func arcadeDirectoryHeading(_ title: String) -> some View {
+    Text(title.uppercased()).tracking(1.1).font(BCDEdition.caption(10))
+        .foregroundStyle(BCDEdition.blue)
+        .padding(.horizontal, 9).padding(.top, 12).padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+}
+
 // Modified 2026-11-04: native split navigation is exclusive to the Duo enhancements path.
 @available(iOS 18.0, *)   // iOS 16 port: only the Duo interface shows it
 struct BCDDuoSettingsRoot: View {
@@ -1295,6 +1361,7 @@ struct BCDDuoSettingsRoot: View {
             let mode: BCDSettingsNavigator.Mode = horizontal == .compact || geometry.size.width < 700 ? .stacked : .split
             let contentLayout: BCDLayout = geometry.size.width < 700 ? .phonePortrait : layout
             settings(mode: mode)
+                .bcdEdgeBack(when: { active && model.canGoBackFromEdge }, perform: model.backFromEdge)
                 .environment(\.bcdLayout, contentLayout)
                 .onAppear { model.mode = mode; if active { start() } }
                 .bcdOnChange(of: mode) { _, new in if active { model.layoutChanged(to: new) } else { model.mode = new } }
@@ -1304,7 +1371,7 @@ struct BCDDuoSettingsRoot: View {
         .environmentObject(model)
         .foregroundStyle(BCDStyle.text)
         .tint(BCDStyle.lavender)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(BCDEdition.colorScheme)
         .onDisappear { if active { BCDDuoPageOwner.release(owner) } }
         .bcdOnChange(of: active) { _, value in if value { start() } else { BCDDuoPageOwner.release(owner) } }
         .bcdOnChange(of: requestID) { _, _ in if let section { model.go(to: section) } }
@@ -1338,6 +1405,7 @@ struct BCDDuoSettingsRoot: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if focus.controllerActive && !focus.hints.isEmpty { hintBar }
             }
+            .accessibilityHidden(model.confirm != nil)
             if let question = model.confirm { BCDSettingsConfirmView(question: question) }
             if let reading = model.reading { BCDSettingsReaderView(reading: reading) }
             if model.controllersShown {
@@ -1351,11 +1419,20 @@ struct BCDDuoSettingsRoot: View {
         ScrollViewReader { proxy in
             List(selection: selection(mode: mode)) {
                 ForEach(model.visibleSections) { section in
+                    if let title = arcadeDirectoryTitle(section) {
+                        arcadeDirectoryHeading(title)
+                            .selectionDisabled(true)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
                     // Route touch through the same model action as controller selection.
                     Button { model.open(section) } label: {
-                        Label(section.title, systemImage: section.symbol)
+                        let label = Label(section.title, systemImage: section.symbol)
                             .font(.body).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(Rectangle())
+                        if BCDInterfaceDesign.isEdition && selection(mode: mode).wrappedValue == section {
+                            label.foregroundStyle(BCDEdition.onSidebarSelection)
+                        } else { label }
                     }
                     .buttonStyle(.plain)
                     .tag(section)
@@ -1410,7 +1487,11 @@ struct BCDDuoSettingsRoot: View {
 
     /// Native toolbar action shared by touch, VoiceOver and the controller's Back target.
     private var backButton: some View {
-        Button(action: model.leaveToList) { Label("Back", systemImage: "chevron.left") }
+        Button(action: model.leaveToList) {
+            Label("Back", systemImage: "chevron.left")
+                .frame(minWidth: BCDInterfaceDesign.isEdition ? 44 : nil, minHeight: BCDInterfaceDesign.isEdition ? 44 : nil)
+                .contentShape(Rectangle())
+        }
             .bcdFocusable(BCDSettingsID.back, cornerRadius: 22, action: model.leaveToList)
             .accessibilityLabel("Back to Settings")
     }
@@ -1438,5 +1519,50 @@ struct BCDDuoSettingsRoot: View {
         .padding(.horizontal, layout == .phonePortrait ? 16 : layout.gutter).frame(height: 40)
         .background(BCDStyle.ground.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) { Rectangle().fill(BCDStyle.stroke.opacity(0.7)).frame(height: 1) }
+    }
+}
+
+/// UIKit document file picker (copy-on-pick for Settings › Graphics › Import .cube LUT) so Storage's saves backup
+/// remains the sole SwiftUI `.fileImporter` in BCDSettingsSections.swift.
+@MainActor enum BCDFilePicker {
+    private static var pending: Delegate?
+
+    static func present(types: [UTType], answered: @escaping (URL) -> Void, closed: @escaping () -> Void = {}) -> Bool {
+        if let earlier = pending?.picker, earlier.presentingViewController != nil || earlier.isBeingPresented { return true }
+        let scenes = UIApplication.shared.bcdAppScenes
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        guard var top = scene?.keyWindow?.rootViewController else { return false }
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.allowsMultipleSelection = false
+        let delegate = Delegate(answered: answered, closed: closed)
+        delegate.picker = picker
+        picker.delegate = delegate
+        picker.presentationController?.delegate = delegate
+        pending = delegate
+        top.present(picker, animated: true)
+        return true
+    }
+
+    private final class Delegate: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+        weak var picker: UIDocumentPickerViewController?
+        private var answered: ((URL) -> Void)?
+        private var closed: (() -> Void)?
+        init(answered: @escaping (URL) -> Void, closed: @escaping () -> Void) { self.answered = answered; self.closed = closed }
+
+        private func finish() {
+            let done = closed
+            answered = nil; closed = nil
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                BCDFilePicker.pending = nil
+                done?()
+            } }
+        }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let url = urls.first, let answered { answered(url) }
+            finish()
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish() }
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { if closed != nil { finish() } }
     }
 }

@@ -50,10 +50,11 @@ while True:
             break
     i += 1
 block = bridge[block_open:i + 1]
+msi_block = bridge[bridge.index("            BOOL dualMsiLinked = NO;"):start]
 tools = re.findall(r'"([a-z0-9]+\.exe)"', block.split("};")[0])
-check("26 tools, sorted, none of msiexec, regsvr32, rundll32, sc, net, schtasks, shutdown",
-      len(tools) == 26 and tools == sorted(tools)
-      and not set(tools) & {"msiexec.exe", "regsvr32.exe", "rundll32.exe", "sc.exe", "net.exe", "schtasks.exe", "shutdown.exe"}, tools)
+check("25 i386-only tools, sorted, none of whoami (native aarch64), msiexec, regsvr32, rundll32, sc, net, schtasks, shutdown",
+      len(tools) == 25 and tools == sorted(tools)
+      and not set(tools) & {"whoami.exe", "msiexec.exe", "regsvr32.exe", "rundll32.exe", "sc.exe", "net.exe", "schtasks.exe", "shutdown.exe"}, tools)
 check("reg, find, xcopy and sdbinst (Messiah's script) are in the list", {"reg.exe", "find.exe", "xcopy.exe", "sdbinst.exe"} <= set(tools))
 check("the switch is MADEIRA_SYSTEM32_X86_TOOLS, on unless exactly 0",
       'getenv("MADEIRA_SYSTEM32_X86_TOOLS")' in block and 'const BOOL toolsOn = !(toolsWant && strcmp(toolsWant, "0") == 0);' in block)
@@ -68,7 +69,7 @@ HARNESS = r'''#import <Foundation/Foundation.h>
 #include <unistd.h>
 static void run(NSString *bundlePath, NSString *sys32Dir, BOOL has_i386_set) {
     NSFileManager *fm = [NSFileManager defaultManager];
-''' + block + r'''
+''' + msi_block + block + r'''
 }
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -103,11 +104,17 @@ if clang:
             (sys32 / "sort.exe").symlink_to(t / "gone" / "sort.exe")                  # a dangling link that is not BCD's: stays
             (sys32 / "reg.exe").symlink_to(t / "Old.app" / "i386-windows" / "reg.exe")  # BCD's link from an earlier install: made again
 
-            def run(on, have_i386="1"):
+            def run(on, have_i386="1", legacy_msi=None, dual_msi=None):
                 env = dict(**__import__("os").environ)
                 env.pop("MADEIRA_SYSTEM32_X86_TOOLS", None)
+                env.pop("MADEIRA_MSIEXEC_SYSTEM32", None)
+                env.pop("MADEIRA_MSIEXEC_DUAL_ARCH", None)
                 if on is not None:
                     env["MADEIRA_SYSTEM32_X86_TOOLS"] = on
+                if legacy_msi is not None:
+                    env["MADEIRA_MSIEXEC_SYSTEM32"] = legacy_msi
+                if dual_msi is not None:
+                    env["MADEIRA_MSIEXEC_DUAL_ARCH"] = dual_msi
                 return subprocess.run([str(exe), str(bundle), str(sys32), have_i386], capture_output=True, text=True, env=env)
 
             def link(name):
@@ -121,7 +128,7 @@ if clang:
             check("a real file, another place's link and a dangling foreign link stay",
                   (sys32 / "find.exe").read_text() == "a real file" and link("where.exe") == str(other / "where.exe")
                   and link("sort.exe") == str(t / "gone" / "sort.exe"))
-            check("the log line counts them", "[x86-tools] system32: %d of 26 i386 command-line tools linked" % len(want_linked) in out.stderr
+            check("the log line counts them", "[x86-tools] system32: %d of 25 i386 command-line tools linked" % len(want_linked) in out.stderr
                   and "3 names already there left alone" in out.stderr and "(env.MADEIRA_SYSTEM32_X86_TOOLS=on)" in out.stderr, out.stderr)
             run(None)
             check("a second session changes nothing", all(link(n) == str(bundle / "i386-windows" / n) for n in want_linked))
@@ -133,6 +140,33 @@ if clang:
                   and "%d of BCD's links removed" % len(want_linked) in out.stderr, out.stderr)
             out = run("1", have_i386="0")
             check("without the i386 farm nothing is linked", not any((sys32 / n).is_symlink() for n in want_linked), out.stderr)
+            msi32 = bundle / "i386-windows/msiexec.exe"
+            msi64 = bundle / "arm64ec-windows/msiexec-dual.exe"
+            msiDLL = msi64.with_name("msi-optin.dll")
+            msi64.parent.mkdir()
+            for worker in (msi32, msi64, msiDLL):
+                worker.write_text("MZ")
+            wow = t / "syswow64"
+            wow.mkdir()
+            wow_link = wow / "msiexec.exe"
+            wow_link.symlink_to(msi32)
+            out = run("0", legacy_msi="1")
+            check("legacy mode still links the i386 MSI tool", out.returncode == 0 and link("msiexec.exe") == str(msi32), out.stderr)
+            out = run("0", legacy_msi="1", dual_msi="1")
+            check("dual MSI mode selects the ARM64EC worker and keeps syswow64 i386",
+                  out.returncode == 0 and link("msiexec.exe") == str(msi64) and wow_link.readlink() == msi32
+                  and "[msiexec-dual]" in out.stderr, out.stderr)
+            out = run("0", legacy_msi="1", dual_msi="0")
+            check("disabling dual mode restores the legacy MSI link", link("msiexec.exe") == str(msi32), out.stderr)
+            msiDLL.unlink()
+            out = run("0", legacy_msi="1", dual_msi="1")
+            check("a missing 64-bit MSI DLL falls back to the legacy link", link("msiexec.exe") == str(msi32), out.stderr)
+            msiDLL.write_text("MZ")
+            (sys32 / "msiexec.exe").unlink()
+            (sys32 / "msiexec.exe").write_text("managed by the user")
+            out = run("0", legacy_msi="1", dual_msi="1")
+            check("dual mode preserves an existing user-provided worker",
+                  (sys32 / "msiexec.exe").read_text() == "managed by the user", out.stderr)
 else:
     print("note: no clang; the block was not run")
 
@@ -142,6 +176,8 @@ missing32 = [n for n in tools if "`i386-windows/%s`" % n not in inv]
 check("every tool ships in the i386 farm (docs/BINARIES-WOW64.md)", not missing32, missing32)
 in64 = [n for n in tools for d in ("aarch64-windows", "arm64ec-windows") if (root / "app/Madeira" / d / n).exists()]
 check("no tool is in a 64-bit farm (the link never shadows a 64-bit program)", not in64, in64)
+check("whoami.exe ships natively in app/Madeira/aarch64-windows (build 1006, RDR2 1911.dll)",
+      (root / "app/Madeira/aarch64-windows/whoami.exe").exists())
 cmdsrc = root.parent / "madeira-bcd/wine/programs/cmd/wcmdmain.c"
 if cmdsrc.exists():
     body = cmdsrc.read_text()

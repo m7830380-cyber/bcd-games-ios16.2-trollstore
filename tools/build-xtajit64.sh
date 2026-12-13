@@ -77,13 +77,6 @@ build() {
 # transition code (DispatchJump .. the end of CheckCall) instruction by
 # instruction with addresses blanked -- a different link order moves every
 # function, so raw bytes cannot be compared.
-fingerprint() {
-    "$MINGW/llvm-objdump" -d --no-show-raw-insn "$1" | grep -E '^[0-9a-f]+ <.+>:$' | sed 's/^[0-9a-f]* //' | sort
-    "$MINGW/llvm-objdump" -d --no-show-raw-insn "$1" \
-        | awk '/<DispatchJump>:/{f=1} f && /^ *[0-9a-f]+:/{l=$0; sub(/^ *[0-9a-f]+:[ \t]*/,"",l); print l} /<CheckCall>:/{c=1} c && /\tret$/{exit}' \
-        | sed -E 's/0x[0-9a-f]+//g; s/<[^>]*>//g'
-    sectionsizes "$1"
-}
 sectionsizes() {
     python3 - "$1" <<'PY'
 import struct, sys
@@ -98,6 +91,13 @@ for _ in range(n):
     o += 40
 PY
     "$MINGW/llvm-readobj" --coff-exports "$1" | awk '$1 == "Name:" { print $2 }'
+}
+fingerprint() {
+    "$MINGW/llvm-objdump" -d --no-show-raw-insn "$1" | grep -E '^[0-9a-f]+ <.+>:$' | sed 's/^[0-9a-f]* //' | sort
+    "$MINGW/llvm-objdump" -d --no-show-raw-insn "$1" \
+        | awk '/<DispatchJump>:/{f=1} f && /^ *[0-9a-f]+:/{l=$0; sub(/^ *[0-9a-f]+:[ \t]*/,"",l); print l} /<CheckCall>:/{c=1} c && /\tret$/{exit}' \
+        | sed -E 's/0x[0-9a-f]+//g; s/<[^>]*>//g'
+    sectionsizes "$1"
 }
 
 echo "=== unpatched rebuild, compared with the committed xtajit64.dll ==="
@@ -214,6 +214,8 @@ else
 fi
 # Opt-in, whichever pin: MADEIRA_MONO_BP_UNLOCKED_MISS=1 (round 623).
 python3 "$R/tools/patch-fex-ios-mono-bp-unlocked-miss.py" "$R/FEX/FEXCore/Source/Interface/Core/Core.cpp"
+# From sky9662 (bcd-games #73, adapted 2026-12-02): the Turing Complete profile can recheck a missing executable mapped page.
+python3 "$R/tools/patch-fex-ios-exec-recheck.py" "$R/FEX/Source/Windows/Common/InvalidationTracker.cpp"
 # Whichever pin (round 626, agent C S4; Clair Obscur's crash reporter HWMBZ2, DQQR62, CDPEFN, 1FJAWW): an exception that arrives after the
 # emulator's context was torn down goes on to Wine instead of faulting on the null context ("[fex-fault] pc=...+0x1123c4" in 624-625).
 python3 "$R/tools/patch-fex-ios-ec-teardown-ctx.py" "$R/FEX" || echo "::warning::the torn-down context guard was not applied (FEX anchor changed); xtajit64.dll is built without it"
@@ -222,6 +224,9 @@ python3 "$R/tools/patch-fex-ios-ec-teardown-ctx.py" "$R/FEX" || echo "::warning:
 python3 "$R/tools/patch-fex-ios-exit-runaway.py" "$R/FEX" || echo "::warning::the exit-runaway stop was not applied (FEX anchor changed); xtajit64.dll is built without it"
 # Whichever pin (round 630, agent O2 S7; Outlast Y09766): the code-invalidation walk skips a thread state without its caches ([inval-null]).
 python3 "$R/tools/patch-fex-ios-inval-null-thread.py" "$R/FEX" || echo "::warning::the invalidation-walk guard was not applied (FEX anchor changed); xtajit64.dll is built without it"
+# Opt-in, whichever pin (owner's decision 2026-11-25; willfaust/FEX pull request #40 by Dragooon, commit 71d78809): MADEIRA_FEX_SECTION_SKIP=1 leaves out the
+# code invalidation of an unmapped section that was never executable (not for a sub-floor image's window, either name); unchanged without it.
+python3 "$R/tools/patch-fex-ios-section-skip.py" "$R/FEX" || echo "::warning::the section-unmap skip was not applied (FEX anchor changed); xtajit64.dll is built without it"
 # Whichever pin (round 630, agent G3 S11; Hearts of Iron IV's dowser.exe TM3HCY): RDTSCP/RDPID report processor 0 instead of the translation
 # ending the process ("A <tid> Unsupported").
 python3 "$R/tools/patch-fex-ios-processorid.py" "$R/FEX/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp" || echo "::warning::the ProcessorID fix was not applied (FEX anchor changed); xtajit64.dll is built without it"
@@ -250,6 +255,8 @@ python3 "$R/tools/patch-fex-ios-allocwatch-clear.py" "$R/FEX" || echo "::warning
 # Whichever pin (night round 2026-11-11, X1 S2; GTA V Enhanced 8HCFEP, Arctic Drive KNQGPQ, NTE EQWQ67, Dominus Gladiatus Q7XZ5F, RDR2 N1MBVQ): a pooled IR / decoder / JIT-temp
 # buffer that cannot be allocated (the FEX address band is full) is reclaimed from idle buffers and retried, then refused, instead of being handed out as NULL.
 python3 "$R/tools/patch-fex-ios-pool-alloc-null.py" "$R/FEX" || echo "::warning::the pooled-buffer NULL guard was not applied (FEX anchor changed); xtajit64.dll is built without it"
+# Hello Neighbor can run out of address space while starting a thread's lookup cache.
+python3 "$R/tools/patch-fex-ios-lookup-cache-nomem.py" "$R/FEX"
 # Whichever pin (night round 2026-11-11, G2 S9; Blur 43HNJX): REPNE/REP-prefixed BSF/BSR/BTC/MOVSX/CMOVcc decode like the unprefixed forms (a protector's junk prefix was "invalid instruction")
 python3 "$R/tools/patch-fex-ios-repne-bit-ops.py" "$R/FEX" || echo "::warning::the REP/REPNE bit-op decode entries were not applied (FEX anchor changed); xtajit64.dll is built without them"
 # Opt-in, whichever pin (Porthole port, item 14; an A/B experiment): with MADEIRA_FEX_CALLRET_LEAN=1 the entry point directly after a guest CALL has no
@@ -261,7 +268,7 @@ python3 "$R/tools/patch-fex-ios-callret-lean.py" "$R/FEX" || echo "::warning::th
 # image's pool copy), which ExitFunctionECJit walks the whole alias table for. Last, after every overlay that touches Module.cpp.
 python3 "$R/tools/patch-fex-ios-ec-exit-pool.py" "$R/FEX"
 build
-git -C FEX checkout -- "$CPUF" Source/Windows/ARM64EC/Module.cpp Source/Windows/ARM64EC/Module.S Source/Windows/Common/InvalidationTracker.h Source/Windows/Common/InvalidationTracker.cpp FEXCore/Source/Interface/IR/PassManager.cpp Source/Windows/Common/Priv.h FEXCore/Source/Interface/Core/CPUID.cpp Source/Windows/ARM64EC/IosJitAlias.cpp FEXCore/include/FEXCore/Core/CoreState.h FEXCore/Source/Interface/Core/JIT/BranchOps.cpp Source/Windows/ARM64EC/libarm64ecfex.def FEXCore/include/FEXCore/Debug/InternalThreadState.h FEXCore/Source/Interface/Core/Core.cpp Source/Windows/Common/CallRetStack.h FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp FEXCore/Source/Interface/Core/JIT/JIT.cpp FEXCore/Source/Interface/Core/JIT/MiscOps.cpp FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h FEXCore/Source/Interface/IR/IntrusiveIRList.h FEXCore/Source/Interface/IR/IREmitter.h FEXCore/Source/Interface/Core/OpcodeDispatcher.h FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp FEXCore/Source/Interface/Core/Frontend.h FEXCore/Source/Interface/Core/Frontend.cpp FEXCore/Source/Interface/Core/X86Tables/SecondaryTables.cpp FEXCore/Source/Utils/AllocWatch.cpp FEXCore/Source/Interface/Core/JIT/JITClass.h
+git -C FEX checkout -- "$CPUF" Source/Windows/ARM64EC/Module.cpp Source/Windows/ARM64EC/Module.S Source/Windows/Common/InvalidationTracker.h Source/Windows/Common/InvalidationTracker.cpp FEXCore/Source/Interface/IR/PassManager.cpp Source/Windows/Common/Priv.h FEXCore/Source/Interface/Core/CPUID.cpp Source/Windows/ARM64EC/IosJitAlias.cpp FEXCore/include/FEXCore/Core/CoreState.h FEXCore/Source/Interface/Core/JIT/BranchOps.cpp Source/Windows/ARM64EC/libarm64ecfex.def FEXCore/include/FEXCore/Debug/InternalThreadState.h FEXCore/Source/Interface/Core/Core.cpp FEXCore/Source/Interface/Core/LookupCache.cpp Source/Windows/Common/CallRetStack.h FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp FEXCore/Source/Interface/Core/JIT/JIT.cpp FEXCore/Source/Interface/Core/JIT/MiscOps.cpp FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h FEXCore/Source/Interface/IR/IntrusiveIRList.h FEXCore/Source/Interface/IR/IREmitter.h FEXCore/Source/Interface/Core/OpcodeDispatcher.h FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp FEXCore/Source/Interface/Core/Frontend.h FEXCore/Source/Interface/Core/Frontend.cpp FEXCore/Source/Interface/Core/X86Tables/SecondaryTables.cpp FEXCore/Source/Utils/AllocWatch.cpp FEXCore/Source/Interface/Core/JIT/JITClass.h
 git -C FEX/External/rpmalloc checkout -- rpmalloc/rpmalloc.c
 cp "$B/Bin/libarm64ecfex.dll" "$SHIP"
 cp "$B/Bin/libarm64ecfex.dll" "$AVX"

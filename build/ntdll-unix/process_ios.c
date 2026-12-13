@@ -465,8 +465,7 @@ struct ios_child_args {
  * process's exit stops the wineserver, and the game died loading.
  * WineProcessBridge asks madeira_live_game_children() after the main process
  * exits and keeps the session while such a child runs. Crash reporters and
- * helpers (crs-handler, crashpad, *helper*, *report*) do not count: they live
- * as long as the game and used to end with it. */
+ * ordinary helpers (crs-handler, crashpad, *helper*, *report*) do not count. */
 #define IOS_CHILD_SLOTS 32
 static pthread_mutex_t ios_child_lock = PTHREAD_MUTEX_INITIALIZER;
 /* madeira-bcd (round 577, GTA IV freeze / Hello Neighbor TAW359): peb = the child's PEB once it registered with the
@@ -756,10 +755,9 @@ int ios_child_slot_note_exit( void *peb, int status )
     return noted;
 }
 
-/* Children still running that are not helpers, started at most max_age
- * seconds ago (max_age < 0: any age); their names go to buf. Called by
- * WineProcessBridge.m (same binary). */
-int madeira_live_game_children( char *buf, int len, double max_age )
+/* Children still running that are not helpers, started at most max_age seconds ago
+ * (max_age < 0: any age). Called by WineProcessBridge.m after the main program exits. */
+int madeira_live_game_children( char *buf, int len, double max_age, int main_exit )
 {
     double now = ios_child_now();
     int count = 0, used = 0;
@@ -769,8 +767,18 @@ int madeira_live_game_children( char *buf, int len, double max_age )
     pthread_mutex_lock( &ios_child_lock );
     for (i = 0; i < IOS_CHILD_SLOTS; i++)
     {
-        if (!ios_child_slots[i].used || ios_child_slot_gone( i, now ) || ios_child_slot_helper( i )) continue;
-        if (max_age >= 0 && now - ios_child_slots[i].started > max_age) continue;
+        double age;
+        if (!ios_child_slots[i].used || ios_child_slot_gone( i, now )) continue;
+        age = now - ios_child_slots[i].started;
+        if (max_age >= 0 && age > max_age) continue;
+        /* Modified by BCD (2026-12-02): the Mass Effect 2 stub returns 100010 for the
+         * EA handoff (KECNF3). EALauncher exits while its launch helper is still
+         * starting the game. Keep only that handoff alive, and bound the wait in
+         * case the helper stays in the background after an unsuccessful launch. */
+        if (ios_child_slot_helper( i ) &&
+            (main_exit != 100010 || strcmp( ios_child_slots[i].name, "ealaunchhelper.exe" ) ||
+             ios_child_slots[i].reporter || age > 60.0))
+            continue;
         count++;
         if (buf && len - used > 1)
             used += snprintf( buf + used, len - used, "%s%s", used ? " " : "", ios_child_slots[i].name );
@@ -822,6 +830,26 @@ int madeira_live_user_processes( char *buf, int len )
     }
     pthread_mutex_unlock( &ios_child_lock );
     return count;
+}
+
+/* madeira-bcd (round 707, G1-S15): a session the player ended with "End the game now" (LibraryModel.endGameNow) can leave a game process
+ * that never exits (Hollow Knight's Mono shutdown wait). Nothing releases its slot, so the next session in the same app run would count it as
+ * running and the Dock's game-end watch could wait on it for good. A new session starts with no process of an earlier one: at its start
+ * (wine_process_start) every slot still counted as running is marked ended long ago and kept out of the ended ring (it never ended). A ghost
+ * whose boot thread returns later releases its slot as before; until then the slot stays taken (at most one of the 32 per forced end). */
+void madeira_child_table_new_session( void )
+{
+    unsigned i;
+    pthread_mutex_lock( &ios_child_lock );
+    for (i = 0; i < IOS_CHILD_SLOTS; i++)
+        if (ios_child_slots[i].used && !ios_child_slots[i].exited)
+        {
+            ios_child_slots[i].exited = 1;
+            ios_child_slots[i].exited_at = 0;   /* ios_child_slot_gone(): ended long ago */
+            ios_child_slots[i].noted = 1;       /* not in the ended ring: it never ended */
+        }
+    ios_child_untracked = 0;
+    pthread_mutex_unlock( &ios_child_lock );
 }
 
 /* madeira-bcd (round 579, BCD Dock): a text snapshot of this table for the library's game-end watch
@@ -1624,16 +1652,29 @@ static int cef_one_kind( const char *list, const WCHAR *image, int image_len, co
 static const char *child_extra_args( const char *spec, const WCHAR *image, int image_len )
 {
     char name[64];
-    int n = 0;
+    int n = 0, b, p = -1, i;
 
     if (!spec) return NULL;
     while (*spec == ' ') spec++;
-    while (spec[n] && spec[n] != ' ' && n < (int)sizeof(name) - 1)
-    {
-        char c = spec[n];
-        name[n++] = (c >= 'A' && c <= 'Z') ? c + 32 : c;
-    }
+    for (b = 0; spec[b] && spec[b] != ' ' && b < (int)sizeof(name) - 1; b++) {}   /* the name up to the first blank, as it always was */
+    /* madeira-bcd (round 707, agent G1 S7; Buckshot Roulette FEYMC1): a program whose file name has a blank ("Buckshot Roulette.exe
+     * --rendering-driver opengl3") could never match. The first ".exe" followed by a blank ends the name when a blank comes before it;
+     * when that ".exe" ends right at the first blank (every spec that works today: "GTA5_Enhanced.exe -scDebugLogging",
+     * "Battle.net.exe --in-process-gpu ...") p == b and the old rule stands. The scan starts at the first character, so a spec shorter
+     * than ".exe " is never read past its end. */
+    for (i = 0; spec[i] && i < (int)sizeof(name) - 1; i++)
+        if (i >= 4 && spec[i] == ' ' && spec[i - 4] == '.' && (spec[i - 3] | 32) == 'e' && (spec[i - 2] | 32) == 'x' && (spec[i - 1] | 32) == 'e')
+        {
+            p = i;
+            break;
+        }
+    n = p > b ? p : b;
     if (!n || (spec[n] && spec[n] != ' ')) return NULL;
+    for (i = 0; i < n; i++)
+    {
+        char c = spec[i];
+        name[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c;
+    }
     name[n] = 0;
     spec += n;
     while (*spec == ' ') spec++;

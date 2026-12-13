@@ -297,6 +297,74 @@ static void ios_anon_cas_note( unsigned long long addr, int handed )
     ios_anon_cas_last_addr = addr;
     ios_anon_cas_last_ms = ios_fgr_now_ns() / 1000000ull;
 }
+
+/* madeira-bcd (Atomfall, issue #87): env.MADEIRA_ANON_STORE_FLUSH = 1, off by default. The Mach store emulator
+ * completes a guest store into an anonymous executable alias without telling FEX, so code decrypted/written in
+ * place keeps running stale translations. With the switch, a guest write fault into an anonymous RWX alias is
+ * handed to FEX three times (for transient delivery absorption + FEX HandleRWXAccessViolation invalidation/single-step)
+ * and the retry on the 4th fault is emulated as usual. */
+static int ios_anon_store_flush = -1;
+static volatile unsigned ios_anon_store_handed;
+static struct { thread_t thread; unsigned long long addr; unsigned n; } ios_anon_store_last[64];
+
+static int ios_anon_store_flush_on( void )
+{
+    int v = __atomic_load_n( &ios_anon_store_flush, __ATOMIC_RELAXED );
+
+    if (v < 0)
+    {
+        const char *e = getenv( "MADEIRA_ANON_STORE_FLUSH" );   /* env.MADEIRA_ANON_STORE_FLUSH = 1 */
+        v = (e && e[0] && e[0] != '0') ? 1 : 0;
+        __atomic_store_n( &ios_anon_store_flush, v, __ATOMIC_RELAXED );
+        if (v) dprintf( STDERR_FILENO, "[anon-store] MADEIRA_ANON_STORE_FLUSH=1: stores into anonymous executable memory go to FEX first\n" );
+    }
+    return v;
+}
+
+/* Diagnostics: the first 16 events on each 16 KB page (64 pages remembered), so late pages are not flooded out. */
+static int ios_anon_store_page_say( unsigned long long addr )
+{
+    static struct { unsigned long long page; unsigned n; } seen[64];
+    unsigned long long pg = addr >> 14;
+    unsigned i = (unsigned)(pg * 2654435761u) >> 26;
+    if (seen[i].page != pg) { seen[i].page = pg; seen[i].n = 0; }
+    return seen[i].n++ < 16;
+}
+
+/* Data abort ISS.WnR bit: only delay/hand off write faults, never loads on protected alias pages. */
+static int ios_anon_store_is_write( thread_t thread )
+{
+    arm_exception_state64_t es;
+    mach_msg_type_number_t ec = ARM_EXCEPTION_STATE64_COUNT;
+    if (thread_get_state( thread, ARM_EXCEPTION_STATE64, (thread_state_t)&es, &ec ) != KERN_SUCCESS)
+        return 0;
+    {
+        uint32_t esr = (uint32_t)es.__esr, esr_ec = esr >> 26;
+        if (esr_ec == 0x24 || esr_ec == 0x25) return (esr >> 6) & 1;
+    }
+    return 0;
+}
+
+/* 1: hand this fault to FEX; 0: 4th arrival of the handed store on this thread, emulate it. */
+static int ios_anon_store_should_hand( thread_t thread, unsigned long long addr )
+{
+    unsigned slot = ((unsigned)thread * 2654435761u) >> 26;   /* 64 slots */
+
+    if (ios_anon_store_last[slot].thread == thread && ios_anon_store_last[slot].addr == addr &&
+        ++ios_anon_store_last[slot].n < 4)
+        return 1;
+    if (ios_anon_store_last[slot].thread == thread && ios_anon_store_last[slot].addr == addr)
+    {
+        ios_anon_store_last[slot].addr = 0;
+        if (ios_anon_store_page_say( addr ))
+            dprintf( STDERR_FILENO, "[anon-store] retry thread=0x%x addr=%llx emulated after the hand-off\n", (unsigned)thread, addr );
+        return 0;
+    }
+    ios_anon_store_last[slot].thread = thread;
+    ios_anon_store_last[slot].addr = addr;
+    ios_anon_store_last[slot].n = 1;
+    return 1;
+}
 #endif
 
 /***********************************************************************
@@ -2247,6 +2315,9 @@ done:
 /* ajan7-arkham: [wow-null32], a 32-bit guest's use of the NULL page: registers, stack and the thread's TLS cells with module+RVA
  * (see ios_wow_null_diag.h). Failure path only, capped. Uses the helpers of ios_av_args_diag.h. */
 #include "ios_wow_null_diag.h"
+/* round 714 (agent M4 D7): [stack-narrow], a 64-bit program's access to the low 32 bits of its own stack (Gal*Gun: Double Peace's
+ * ApexFramework_x64.dll); log only, failure path only, at most 4 lines (see ios_stack_narrow_diag.h). Uses ios_av_args_read. */
+#include "ios_stack_narrow_diag.h"
 /* [nw-tls] (bcd-games#33 by Taala2): the TLS key, the faulting thread's cell and the Slot::Get object of a NULL-page AV in a process with nw.dll (see ios_nw_tls_diag.h).
  * Failure path only, once per faulting TID, only for a guest instruction inside one function of the analysed nw.dll, and only with
  * MADEIRA_TLS_DIAG=1 (default off). Uses ios_av_args_pc_is_jit of ios_av_args_diag.h. */
@@ -2691,7 +2762,7 @@ static void ios_ajan2_entry_fail( const arm_thread_state64_t *st, uintptr_t teb,
     static volatile uint64_t last_rip;
     uint64_t frame = st->__x[28], rip = 0, rsp = 0, gbase = 0, ret = 0, pc = __darwin_arm_thread_state64_get_pc( *st );
     char nrip[120], nret[120], before[112], at[112], call[112];
-    int n, wow32;
+    int n, wow32, ret_read = 0;
 
     if (reports >= 2 || !ios_ajan2_pc_is_jit( pc )) return;
     if (frame < 0x100000 || frame >= 0x800000000000ULL ||
@@ -2722,14 +2793,15 @@ static void ios_ajan2_entry_fail( const arm_thread_state64_t *st, uintptr_t teb,
         if (gbase)
         {
             uint32_t r32 = 0;
-            if (ios_ajan2_read( gbase + rsp, &r32, 4 )) ret = r32;
+            ret_read = ios_ajan2_read( gbase + rsp, &r32, 4 );
+            if (ret_read) ret = r32;
         }
     }
     else
     {
         ios_ajan2_name( nrip, sizeof(nrip), rip );
-        if (ios_ajan2_read( rsp, &ret, 8 )) ios_ajan2_name( nret, sizeof(nret), ret );
-        else snprintf( nret, sizeof(nret), "(stack unreadable)" );
+        ret_read = ios_ajan2_read( rsp, &ret, 8 );
+        if (ret_read) ios_ajan2_name( nret, sizeof(nret), ret );
     }
 
     dprintf( STDERR_FILENO,
@@ -2746,14 +2818,18 @@ static void ios_ajan2_entry_fail( const arm_thread_state64_t *st, uintptr_t teb,
         ios_ajan2_hexdump( before, sizeof(before), gbase + rip - 32, 32 );
         ios_ajan2_hexdump( at, sizeof(at), gbase + rip, 16 );
         dprintf( STDERR_FILENO, "[entry-fail]   guest bytes -32..-1: %s| +0..+15: %s\n", before, at );
-        if (ret >= 32)
+        /* madeira-bcd 2026-11-29: a small return word can be read even when no preceding bytes can be dumped. */
+        if (!ret_read)
+            dprintf( STDERR_FILENO, "[entry-fail]   [RSP] not readable (RSP=0x%llx)\n", (unsigned long long)rsp );
+        else if (ret < 32)
+            dprintf( STDERR_FILENO, "[entry-fail]   [RSP]=0x%llx %s (preceding bytes unavailable)\n",
+                     (unsigned long long)ret, nret );
+        else
         {
             ios_ajan2_hexdump( call, sizeof(call), gbase + ret - 32, 32 );
             dprintf( STDERR_FILENO, "[entry-fail]   [RSP]=0x%llx %s  bytes before it (the call): %s\n",
                      (unsigned long long)ret, nret, call );
         }
-        else
-            dprintf( STDERR_FILENO, "[entry-fail]   [RSP] not readable (RSP=0x%llx)\n", (unsigned long long)rsp );
     }
     if (kind == 2)
     {
@@ -3321,14 +3397,25 @@ static void *ios_mach_exception_thread( void *arg )
                 hint_last_ns = now_ns; hint_last_n = n;
                 if (hint_hot >= 3 && !hint_done)
                 {
-                    const char *plain = getenv( "MADEIRA_WOW_RWX_PLAIN" );
+                    /* build 1006 (AEG5RB Vintage Story): report the key matching the faulting process's bitness
+                     * (MADEIRA_WOW_RWX_PLAIN on 32-bit, MADEIRA_X64_RWX_PLAIN on 64-bit). Log text only;
+                     * the unchanged prefix keeps every rule table entry and check-wow-unity-plain.py matching. */
+                    uintptr_t hint_teb = 0;
+                    void *hint_tramp = NULL;
+                    uint64_t hint_peb = 0;
+                    int hint_is_wow = 0;
+                    ios_lookup_thread( thread, &hint_teb, &hint_tramp );
+                    if (hint_teb && ios_ajan2_read( hint_teb + offsetof(TEB, Peb), &hint_peb, 8 ) && hint_peb)
+                        hint_is_wow = ios_wow_base_for_peb( (void *)(uintptr_t)hint_peb ) != 0;
+                    const char *plain_key = hint_is_wow ? "MADEIRA_WOW_RWX_PLAIN" : "MADEIRA_X64_RWX_PLAIN";
+                    const char *plain = getenv( plain_key );
                     hint_done = 1;
                     /* Round 670 (engine review I1): the line names the 64-bit key too; it named only the 32-bit one, which does nothing for a
                      * 64-bit program (Jetboard Joust, Slay the Spire 2). Log text only; the rule table reads the unchanged first words. */
                     dprintf(STDERR_FILENO, "[perf-hint] r624 emulated stores keep faulting at 20000 a second or more "
-                            "(MADEIRA_WOW_RWX_PLAIN=%s): env.MADEIRA_WOW_RWX_PLAIN = 1 in the game's settings (or the Desktop's, "
+                            "(%s=%s): env.MADEIRA_WOW_RWX_PLAIN = 1 in the game's settings (or the Desktop's, "
                             "for a program started there) makes a 32-bit Mono program's code memory plain, "
-                            "env.MADEIRA_X64_RWX_PLAIN = 1 a 64-bit .NET or Mono program's\n", plain ? plain : "(unset)");
+                            "env.MADEIRA_X64_RWX_PLAIN = 1 a 64-bit .NET or Mono program's\n", plain_key, plain ? plain : "(unset)");
                 }
             }
         }
@@ -3722,6 +3809,51 @@ static void *ios_mach_exception_thread( void *arg )
                             if (a[0] != '.' && a[1] != '.' && a[2] != '.')
                                 dprintf(STDERR_FILENO,
                                         "[int3-guest]   ASCII x%d = \"%s\"  <== text in a register\n", gi, a);
+                        }
+                        /* build 1006 (8X3VGW AOT3.exe): on 64-bit guest int3 traps (log-only, capped at 8),
+                         * also preview inline ASCII and fault-safe dereferenced ASCII/UTF-16LE strings in gregs[0..15]. */
+                        {
+                            static int guest_str_said;
+                            if (grip >= 0x100000000ULL && guest_str_said < 8)
+                            {
+                                guest_str_said++;
+                                for (gi = 0; gi < 16; gi++)
+                                {
+                                    unsigned long long gv = gregs[gi];
+                                    char ga[9]; int k;
+                                    for (k = 0; k < 8; k++)
+                                    { unsigned char c = (unsigned char)(gv >> (8 * k)); ga[k] = (c >= 32 && c < 127) ? (char)c : '.'; }
+                                    ga[8] = 0;
+                                    if (ga[0] != '.' && ga[1] != '.' && ga[2] != '.')
+                                        dprintf(STDERR_FILENO, "[int3-guest]   GUEST-ASCII %s = \"%s\"\n", gn[gi], ga);
+                                    if (gv >= 0x10000ull && gv < 0x0000800000000000ull)
+                                    {
+                                        unsigned char pb[48];
+                                        mach_vm_size_t pgot = 0;
+                                        if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)gv, sizeof(pb),
+                                                                    (mach_vm_address_t)pb, &pgot ) == KERN_SUCCESS && pgot >= 8)
+                                        {
+                                            char pa[49]; int pn = 0;
+                                            while (pn < 48 && pn < (int)pgot && pb[pn] >= 32 && pb[pn] < 127)
+                                            { pa[pn] = (char)pb[pn]; pn++; }
+                                            pa[pn] = 0;
+                                            if (pn >= 4)
+                                                dprintf(STDERR_FILENO, "[int3-guest]   GUEST-PTR %s=0x%llx -> \"%s\"\n", gn[gi], gv, pa);
+                                            else if (pgot >= 8 && pb[0] >= 32 && pb[0] < 127 && pb[1] == 0 &&
+                                                     pb[2] >= 32 && pb[2] < 127 && pb[3] == 0)
+                                            {
+                                                char pw[25]; int wn = 0;
+                                                while (wn < 24 && (wn * 2 + 1) < (int)pgot &&
+                                                       pb[wn * 2] >= 32 && pb[wn * 2] < 127 && pb[wn * 2 + 1] == 0)
+                                                { pw[wn] = (char)pb[wn * 2]; wn++; }
+                                                pw[wn] = 0;
+                                                if (wn >= 4)
+                                                    dprintf(STDERR_FILENO, "[int3-guest]   GUEST-WPTR %s=0x%llx -> L\"%s\"\n", gn[gi], gv, pw);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         /* iOS-Madeira ml616 [brp-contain]: WHICH PartitionAlloc callsite
@@ -5410,6 +5542,24 @@ static void *ios_mach_exception_thread( void *arg )
                     uint32_t insn; ios_fault_read_insn( (uint64_t)(uintptr_t)fault_pc, &insn );  /* ml982 */
                     int emulated = 0;
                     int anon_cas_handoff = 0;   /* madeira-bcd (build 591): MADEIRA_ANON_CAS_FLUSH, see below */
+                    if (ios_anon_store_flush_on() && !in_jit)
+                    {
+                        extern int ios_jit_pool_image_pc( uintptr_t pc, uintptr_t *pe_addr_out );
+                        if (((rx && sz && fault_pc >= rx && fault_pc < rx + sz) || ios_jit_low_contains( (uintptr_t)fault_pc )) &&
+                            !ios_jit_pool_image_pc( (uintptr_t)fault_pc, NULL ) &&
+                            ios_jit_anon_alias_lookup( fault_addr ) == rw_addr &&
+                            ((insn & 0x0a000000u) == 0x08000000u) &&
+                            ios_anon_store_is_write( thread ) &&
+                            ios_anon_store_should_hand( thread, (unsigned long long)fault_addr ))
+                        {
+                            unsigned n = __sync_add_and_fetch( &ios_anon_store_handed, 1 );
+                            anon_cas_handoff = 1;
+                            if (n <= 32 || !(n % 4096) || ios_anon_store_page_say( (unsigned long long)fault_addr ))
+                                dprintf( STDERR_FILENO, "[anon-store] #%u insn=%08x pc=%llx addr=%llx handed to FEX\n",
+                                         n, insn, (unsigned long long)fault_pc, (unsigned long long)fault_addr );
+                            goto anon_store_handed;
+                        }
+                    }
                     /* build 623 (Slay the Spire 2, 1WF6J7 / D1A9QX / KRFN07): a scalar store (STRB/STRH/STR, STUR, STR post-/pre-index,
                      * STR register offset, STLUR) whose bytes cross the end of an anonymous alias into the next 16 KB page was written
                      * whole at this alias's RW address by the branches below: the high bytes landed in whatever follows that RW view
@@ -6870,6 +7020,7 @@ wx_done: ;
                                 (rx_val == rw_val) ? "OK" : "MISMATCH");
                         }
                     }
+                    anon_store_handed: ;   /* madeira-bcd (Atomfall, issue #87): MADEIRA_ANON_STORE_FLUSH hand-off joins the not-emulated path */
                 }
             }
 
@@ -7802,6 +7953,8 @@ skip_reclaim_band: ;
                     /* ajan7-arkham: [wow-null32], the NULL page of a 32-bit guest (Wine Mono in BmLauncher.exe, Batman: Arkham City GOTY);
                      * see ios_wow_null_diag.h. */
                     ios_wow_null_diag( &state, thread_teb, req->exception, fault_addr );
+                    /* round 714 (agent M4 D7): [stack-narrow], see ios_stack_narrow_diag.h. */
+                    ios_stack_narrow_diag( thread_teb, req->exception, (uint64_t)fault_addr );
                     /* [nw-tls]: TLS key / cell / Slot::Get object, NULL-class faults in a guest function of nw.dll; see ios_nw_tls_diag.h.
                      * nw_fault_seq / nw_fault_t were taken at the start of this report (top of the block), not here. */
                     if (ios_tls_diag_enabled()) ios_nw_tls_diag( &state, thread_teb, req->exception, fault_addr, nw_fault_seq, nw_fault_t );
@@ -8117,31 +8270,28 @@ skip_reclaim_band: ;
                                 dprintf(STDERR_FILENO, "[mach_exc] lr PE: %s+0x%llx (va=0x%llx)\n",
                                         ios_pe_module_name(mod), (unsigned long long)(va - mod),
                                         (unsigned long long)va);
-                            /* [nullfp-probe] When the fault is #arm64x_check_call with x11=0,
-                             * the EC indirect-call TARGET is null. The caller pattern is
-                             *   lr-0x1c: adrp xN, PAGE ;  lr-0xc: ldr x11,[xN,#OFF] ;  lr-4: blr x8
-                             * Decode adrp+ldr to recover the target-global address, then read it
-                             * from BOTH the pool COPY and the PE mapping. pool==0 && PE!=0 => the
-                             * pool copy's .data was never relocated/synced (same class as the NLS
-                             * casemap bug); both==0 => the static-init that populates it never ran. */
+                            /* [nullfp-probe] Read the target global for the adjacent ADRP/LDR
+                             * pair in the ARM64EC caller (GMSNZ4). An intervening instruction
+                             * could change the base register. Compare the pool and PE values
+                             * only when the pair identifies the same address. */
                             if (cnt <= 3 && va && (uintptr_t)state.__x[11] == 0 &&
                                 (uintptr_t)state.__lr >= 0x100000000ULL)
                             {
                                 uint64_t lr_rva = va - mod;
                                 uint64_t pool_base = (uint64_t)state.__lr - lr_rva;
-                                uint64_t w_adrp = 0, w_ldr = 0;   /* round 626 (P S8): the caller's code read checked, as everything below */
-                                int code_ok = ios_exc_read64( (uint64_t)state.__lr - 0x1c, &w_adrp ) && ios_exc_read64( (uint64_t)state.__lr - 0xc, &w_ldr );
-                                uint32_t adrp_i = code_ok ? (uint32_t)w_adrp : 0;   /* lr-0x1c */
-                                uint32_t ldr_i  = code_ok ? (uint32_t)w_ldr : 0;    /* lr-0xc  */
+                                uint64_t adrp_pc = (uint64_t)state.__lr - 0x10;
+                                uint64_t pair = 0;
+                                int code_ok = ios_exc_read64( adrp_pc, &pair );
+                                uint32_t adrp_i = (uint32_t)pair, ldr_i = (uint32_t)(pair >> 32);
+                                unsigned base_reg = adrp_i & 31;
                                 int is_adrp = ((adrp_i >> 24) & 0x9f) == 0x90;
-                                int is_ldr  = ((ldr_i  >> 22) & 0x3ff) == 0x3e5; /* LDR imm,64 unsigned */
-                                if (is_adrp && is_ldr)
+                                int is_ldr  = ((ldr_i >> 22) & 0x3ff) == 0x3e5 && (ldr_i & 31) == 11;
+                                if (code_ok && is_adrp && is_ldr && base_reg != 31 && base_reg == ((ldr_i >> 5) & 31))
                                 {
                                     int64_t immlo = (adrp_i >> 29) & 0x3;
                                     int64_t immhi = (adrp_i >> 5) & 0x7ffff;
                                     int64_t imm = (immhi << 2) | immlo;
                                     if (imm & (1LL << 20)) imm |= ~((1LL << 21) - 1);
-                                    uint64_t adrp_pc = (uint64_t)state.__lr - 0x1c;
                                     uint64_t page = (adrp_pc & ~0xfffULL) + ((uint64_t)imm << 12);
                                     uint64_t off  = (uint64_t)((ldr_i >> 10) & 0xfff) << 3;
                                     uint64_t g_pool = page + off;
@@ -8158,7 +8308,7 @@ skip_reclaim_band: ;
                                 }
                                 else
                                     dprintf(STDERR_FILENO,
-                                        "[nullfp-probe] caller not adrp+ldr: adrp_i=0x%08x ldr_i=0x%08x lr_rva=0x%llx mod=%s\n",
+                                        "[nullfp-probe] no verified adjacent adrp+ldr: adrp_i=0x%08x ldr_i=0x%08x lr_rva=0x%llx mod=%s\n",
                                         adrp_i, ldr_i, (unsigned long long)(va - mod), ios_pe_module_name(mod));
                             }
                         }
@@ -9420,6 +9570,11 @@ NTSTATUS signal_set_full_context( CONTEXT *context )
             }
             frame->sp = (ULONG_PTR)user_context;
             frame->pc = (ULONG_PTR)IOS_PFUNC(KiUserEmulationDispatcher);
+            /* Upstream Madeira #658 (TimmyTurner51): KiUserEmulationDispatcher reads
+             * CONTEXT from SP and does not consume x16/x17; fixup lets
+             * __wine_syscall_dispatcher_return take the userspace ret-x16 fastpath
+             * instead of raise(SIGUSR2). */
+            syscall_frame_fixup_for_fastpath( frame );
         }
     }
     return status;
@@ -16147,9 +16302,10 @@ static void bus_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 
                 {
                     static unsigned long wr_seen, wr_healed;
-                    /* madeira-bcd (S19 step 1): env.MADEIRA_ALIAS_HONOR_PROT = 1 leaves an executable alias alone, see above */
-                    int aliased = ios_alias_honor_prot_on() && ios_addr_in_exec_alias( (uintptr_t)siginfo->si_addr );
-                    int stripped = (is_write && (want & PROT_WRITE) && !aliased &&
+                    /* madeira-bcd (S19 step 1): env.MADEIRA_ALIAS_HONOR_PROT = 1 or MADEIRA_ANON_STORE_FLUSH = 1 leaves an executable alias alone */
+                    int aliased = (ios_alias_honor_prot_on() || ios_anon_store_flush_on()) && ios_addr_in_exec_alias( (uintptr_t)siginfo->si_addr );
+                    /* A negative result means Wine does not own a tracked view at this address. */
+                    int stripped = (is_write && want > 0 && (want & PROT_WRITE) && !aliased &&
                                     host_prot >= 0 && !(host_prot & VM_PROT_WRITE));
                     ++wr_seen;
                     if (wr_seen <= 12 || (wr_seen % 4096) == 0)

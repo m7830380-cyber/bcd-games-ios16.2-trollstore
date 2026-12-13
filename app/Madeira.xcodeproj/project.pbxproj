@@ -25,8 +25,26 @@
 		A1000B83 /* BCDSettingsAll.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000B83 /* BCDSettingsAll.swift */; };
 		A1000B84 /* BCDSettingsAbout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000B84 /* BCDSettingsAbout.swift */; };
 		A1000B85 /* BCDSettingsLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000B85 /* BCDSettingsLive.swift */; };
+		A1000B8F /* BCDLiveLogServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000B8F /* BCDLiveLogServer.swift */; };
 		A1000B86 /* BCDUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000B86 /* BCDUpdates.swift */; };
 		A1000B87 /* BCDSettingsFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000B87 /* BCDSettingsFeedback.swift */; };
+		EB8A2FD12F8A34F88D03A5D3 /* BCDCompatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41A6D36E91A9AE757F8C9ED6 /* BCDCompatibility.swift */; };
+		97A5DE3AD8E299EC4FAC55AE /* BCDCompatibilityCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E621C66D179C181B2B1FEAD /* BCDCompatibilityCore.swift */; };
+		A075E96BA5098D902000B828 /* BCDCompatibilityLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DB6B8BADC4C3CC994BD0519 /* BCDCompatibilityLive.swift */; };
+		1B86318C4222FF60F2C2F5E2 /* BCDCompatibilityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68B2A1364B6547D62E8698D0 /* BCDCompatibilityView.swift */; };
+		02CF2E0F2BCCB1F350ADADF0 /* BCDStoreCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 555D1FB4FE783BB3FC439157 /* BCDStoreCatalogView.swift */; };
+		7B2EEA21E3965AF0DD26C8C2 /* BCDMods.swift in Sources */ = {isa = PBXBuildFile; fileRef = 601048AD90206FBCDC3D4DC7 /* BCDMods.swift */; };
+		624C714C8C9AE819F5BCA3AF /* BCDModsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBD81BF57C5B042970532F09 /* BCDModsView.swift */; };
+		110826025E5C2996C36BF3F1 /* BCDModPackages.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD654C237E6F551A4FEC2D0F /* BCDModPackages.swift */; };
+		7D48C30983A2A84D8A348F04 /* BCDModImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 071F9701791E735FA9B35054 /* BCDModImport.swift */; };
+		660305EC42EE866C4438B92C /* BCDModsLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE6AE86F77EA81B2A3482A6D /* BCDModsLive.swift */; };
+		A1F78001 /* BCDRecommendedCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F78001 /* BCDRecommendedCatalog.swift */; };
+		A1F78002 /* RecommendedCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F78002 /* RecommendedCatalogAdapter.swift */; };
+		A1000B88 /* BCDRecommendedCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000B88 /* BCDRecommendedCatalogView.swift */; };
+		A1F78004 /* BCDRecommendedCatalogLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F78004 /* BCDRecommendedCatalogLive.swift */; };
+		A1F78005 /* BCDBackgroundCPU.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F78005 /* BCDBackgroundCPU.swift */; };
+		A1F78006 /* BCDFeedbackAttach.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F78006 /* BCDFeedbackAttach.swift */; };
+		A1F78007 /* SessionForceEnd.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F78007 /* SessionForceEnd.swift */; };
 		A1000BC1 /* BCDStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000BC1 /* BCDStyle.swift */; };
 		A1000BC2 /* BCDSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000BC2 /* BCDSetupView.swift */; };
 		A1000B10 /* BCDStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000B10 /* BCDStore.swift */; };
@@ -163,6 +181,10 @@
 		A1000FB5 /* BCDGeckoSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FB5 /* BCDGeckoSection.swift */; };
 		A1000FB4 /* BCDGecko.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FB4 /* BCDGecko.swift */; };
 		A1000FB3 /* BCDLaunchersLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FB3 /* BCDLaunchersLive.swift */; };
+		A1F76001 /* SteamDesktop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F76001 /* SteamDesktop.swift */; };
+		A1F76002 /* BCDSteamDesktop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F76002 /* BCDSteamDesktop.swift */; };
+		A1F76004 /* XPlaneGraphics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F76004 /* XPlaneGraphics.swift */; };
+		A1F76003 /* BCDSteamDesktopLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F76003 /* BCDSteamDesktopLive.swift */; };
 		A1000FB2 /* BCDLauncherDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FB2 /* BCDLauncherDownload.swift */; };
 		A1000FB1 /* BCDLauncherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FB1 /* BCDLauncherView.swift */; };
 		A1000FB0 /* BCDLaunchers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FB0 /* BCDLaunchers.swift */; };
@@ -172,6 +194,9 @@
 		A100060F /* SwiftSteam/chunk_zip.c in Sources */ = {isa = PBXBuildFile; fileRef = A200060F /* chunk_zip.c */; };
 		A1000610 /* SwiftSteam/lzma_shim.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000610 /* lzma_shim.c */; };
 		A1000611 /* SwiftSteam/zstd_edu.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000611 /* zstd_edu.c */; };
+		A1000D72 /* BCDAchievementPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000D72 /* BCDAchievementPage.swift */; };
+		A1000D73 /* BCDAchievementLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000D73 /* BCDAchievementLive.swift */; };
+		A1000D71 /* BCDAchievementWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000D71 /* BCDAchievementWire.swift */; };
 		A1000603 /* SwiftSteam/Core/CMServerList.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000603 /* CMServerList.swift */; };
 		A1000604 /* SwiftSteam/Core/LicenseListBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000604 /* LicenseListBox.swift */; };
 		A1000605 /* SwiftSteam/Core/SteamConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000605 /* SteamConnection.swift */; };
@@ -299,6 +324,8 @@
 		A1005414 /* BCDPencil.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005414 /* BCDPencil.swift */; };
 		A1005413 /* BCDGestureMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005413 /* BCDGestureMap.swift */; };
 		A1005412 /* BCDAimZone.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005412 /* BCDAimZone.swift */; };
+		A1007B90 /* BCDTouchAcceleration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007B90 /* BCDTouchAcceleration.swift */; };
+		A1007B91 /* BCDEdgeBack.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007B91 /* BCDEdgeBack.swift */; };
 		A1005411 /* BCDRadialLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005411 /* BCDRadialLive.swift */; };
 		A1005410 /* BCDRadialViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005410 /* BCDRadialViews.swift */; };
 		A100540F /* BCDRadial.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200540F /* BCDRadial.swift */; };
@@ -338,6 +365,13 @@
 		A1F56007 /* BCDVTInterp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F56007 /* BCDVTInterp.swift */; };
 		A1F56009 /* BCDSchedHints.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F56009 /* BCDSchedHints.swift */; };
 		A1F5600C /* BCDDriveSpeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F5600C /* BCDDriveSpeed.swift */; };
+		A1F57A01 /* BCDTVOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F57A01 /* BCDTVOutput.swift */; };
+		A1F67001 /* BCDDesktopShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F67001 /* BCDDesktopShortcuts.swift */; };
+		A1F67002 /* BCDDriveFolderCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F67002 /* BCDDriveFolderCleaner.swift */; };
+		A1F67003 /* BCDPostFX.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F67003 /* BCDPostFX.swift */; };
+		A1F67004 /* BCDPostFXLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F67004 /* BCDPostFXLive.swift */; };
+		A1F67005 /* BCDPostFXEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = A2F67005 /* BCDPostFXEngine.m */; };
+		A1F57A02 /* BCDTVOutputLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F57A02 /* BCDTVOutputLive.swift */; };
 		A1F5600D /* BCDPadAuto.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F5600D /* BCDPadAuto.swift */; };
 		A1F56006 /* BCDLosslessLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F56006 /* BCDLosslessLive.swift */; };
 		A1F56008 /* BCDVTInterpLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F56008 /* BCDVTInterpLive.swift */; };
@@ -399,6 +433,8 @@
 		A1000BA0 /* GameRecommendationsList.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000BA0 /* GameRecommendationsList.swift */; };
 		A1000BA1 /* GameRecommendationsSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000BA1 /* GameRecommendationsSource.swift */; };
 		A1000BA2 /* recommendations.json in Resources */ = {isa = PBXBuildFile; fileRef = A2000BA2 /* recommendations.json */; };
+		A1000BA3 /* compatibility.json in Resources */ = {isa = PBXBuildFile; fileRef = A2000BA3 /* compatibility.json */; };
+		A1000BA4 /* compatibility.json.sig in Resources */ = {isa = PBXBuildFile; fileRef = A2000BA4 /* compatibility.json.sig */; };
 		A1000915 /* AutoTune.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000915 /* AutoTune.swift */; };
 		A1000916 /* AutoTuneCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000916 /* AutoTuneCore.swift */; };
 		A1000917 /* AutoTuneViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000917 /* AutoTuneViews.swift */; };
@@ -523,8 +559,26 @@
 		A2000B83 /* BCDSettingsAll.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDSettingsAll.swift; sourceTree = "<group>"; };
 		A2000B84 /* BCDSettingsAbout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDSettingsAbout.swift; sourceTree = "<group>"; };
 		A2000B85 /* BCDSettingsLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDSettingsLive.swift; sourceTree = "<group>"; };
+		A2000B8F /* BCDLiveLogServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDLiveLogServer.swift; sourceTree = "<group>"; };
 		A2000B86 /* BCDUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDUpdates.swift; sourceTree = "<group>"; };
 		A2000B87 /* BCDSettingsFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDSettingsFeedback.swift; sourceTree = "<group>"; };
+		41A6D36E91A9AE757F8C9ED6 /* BCDCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDCompatibility.swift; sourceTree = "<group>"; };
+		7E621C66D179C181B2B1FEAD /* BCDCompatibilityCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDCompatibilityCore.swift; sourceTree = "<group>"; };
+		2DB6B8BADC4C3CC994BD0519 /* BCDCompatibilityLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDCompatibilityLive.swift; sourceTree = "<group>"; };
+		68B2A1364B6547D62E8698D0 /* BCDCompatibilityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDCompatibilityView.swift; sourceTree = "<group>"; };
+		555D1FB4FE783BB3FC439157 /* BCDStoreCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDStoreCatalogView.swift; sourceTree = "<group>"; };
+		601048AD90206FBCDC3D4DC7 /* BCDMods.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDMods.swift; sourceTree = "<group>"; };
+		DBD81BF57C5B042970532F09 /* BCDModsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDModsView.swift; sourceTree = "<group>"; };
+		FD654C237E6F551A4FEC2D0F /* BCDModPackages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDMods/BCDModPackages.swift; sourceTree = "<group>"; };
+		071F9701791E735FA9B35054 /* BCDModImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDMods/BCDModImport.swift; sourceTree = "<group>"; };
+		BE6AE86F77EA81B2A3482A6D /* BCDModsLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDMods/BCDModsLive.swift; sourceTree = "<group>"; };
+		A2F78001 /* BCDRecommendedCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDRecommendedCatalog.swift; sourceTree = "<group>"; };
+		A2F78002 /* RecommendedCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecommendedCatalogAdapter.swift; sourceTree = "<group>"; };
+		A2000B88 /* BCDRecommendedCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDRecommendedCatalogView.swift; sourceTree = "<group>"; };
+		A2F78004 /* BCDRecommendedCatalogLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDRecommendedCatalogLive.swift; sourceTree = "<group>"; };
+		A2F78005 /* BCDBackgroundCPU.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDBackgroundCPU.swift; sourceTree = "<group>"; };
+		A2F78006 /* BCDFeedbackAttach.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDFeedbackAttach.swift; sourceTree = "<group>"; };
+		A2F78007 /* SessionForceEnd.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionForceEnd.swift; sourceTree = "<group>"; };
 		A2000BC1 /* BCDStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDStyle.swift; sourceTree = "<group>"; };
 		A2000BC2 /* BCDSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDSetupView.swift; sourceTree = "<group>"; };
 		A2000B10 /* BCDStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDStore.swift; sourceTree = "<group>"; };
@@ -662,6 +716,10 @@
 		A2000FB5 /* BCDGeckoSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDGeckoSection.swift; sourceTree = "<group>"; };
 		A2000FB4 /* BCDGecko.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDGecko.swift; sourceTree = "<group>"; };
 		A2000FB3 /* BCDLaunchersLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDLaunchersLive.swift; sourceTree = "<group>"; };
+		A2F76001 /* SteamDesktop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamDesktop.swift; sourceTree = "<group>"; };
+		A2F76002 /* BCDSteamDesktop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDSteamDesktop.swift; sourceTree = "<group>"; };
+		A2F76004 /* XPlaneGraphics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPlaneGraphics.swift; sourceTree = "<group>"; };
+		A2F76003 /* BCDSteamDesktopLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDSteamDesktopLive.swift; sourceTree = "<group>"; };
 		A2000FB2 /* BCDLauncherDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDLauncherDownload.swift; sourceTree = "<group>"; };
 		A2000FB1 /* BCDLauncherView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDLauncherView.swift; sourceTree = "<group>"; };
 		A2000FB0 /* BCDLaunchers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDLaunchers.swift; sourceTree = "<group>"; };
@@ -674,6 +732,9 @@
 		A2000612 /* chunk_zip.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SwiftSteam/chunk_zip.h"; sourceTree = "<group>"; };
 		A2000613 /* lzma_shim.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SwiftSteam/lzma_shim.h"; sourceTree = "<group>"; };
 		A2000614 /* zstd_edu.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SwiftSteam/zstd_edu.h"; sourceTree = "<group>"; };
+		A2000D72 /* BCDAchievementPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDAchievementPage.swift; sourceTree = "<group>"; };
+		A2000D73 /* BCDAchievementLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BCDAchievements/BCDAchievementLive.swift"; sourceTree = "<group>"; };
+		A2000D71 /* BCDAchievementWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BCDAchievements/BCDAchievementWire.swift"; sourceTree = "<group>"; };
 		A2000603 /* CMServerList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftSteam/Core/CMServerList.swift"; sourceTree = "<group>"; };
 		A2000604 /* LicenseListBox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftSteam/Core/LicenseListBox.swift"; sourceTree = "<group>"; };
 		A2000605 /* SteamConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftSteam/Core/SteamConnection.swift"; sourceTree = "<group>"; };
@@ -815,6 +876,8 @@
 		A2005414 /* BCDPencil.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDPencil.swift; sourceTree = "<group>"; };
 		A2005413 /* BCDGestureMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDGestureMap.swift; sourceTree = "<group>"; };
 		A2005412 /* BCDAimZone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDAimZone.swift; sourceTree = "<group>"; };
+		A2007B90 /* BCDTouchAcceleration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDTouchAcceleration.swift; sourceTree = "<group>"; };
+		A2007B91 /* BCDEdgeBack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDEdgeBack.swift; sourceTree = "<group>"; };
 		A2005411 /* BCDRadialLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDRadialLive.swift; sourceTree = "<group>"; };
 		A2005410 /* BCDRadialViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDRadialViews.swift; sourceTree = "<group>"; };
 		A200540F /* BCDRadial.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDRadial.swift; sourceTree = "<group>"; };
@@ -854,6 +917,14 @@
 		A2F56007 /* BCDVTInterp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDVTInterp.swift; sourceTree = "<group>"; };
 		A2F56009 /* BCDSchedHints.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDSchedHints.swift; sourceTree = "<group>"; };
 		A2F5600C /* BCDDriveSpeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDDriveSpeed.swift; sourceTree = "<group>"; };
+		A2F57A01 /* BCDTVOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDTVOutput.swift; sourceTree = "<group>"; };
+		A2F67001 /* BCDDesktopShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDDesktopShortcuts.swift; sourceTree = "<group>"; };
+		A2F67002 /* BCDDriveFolderCleaner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDDriveFolderCleaner.swift; sourceTree = "<group>"; };
+		A2F67003 /* BCDPostFX.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDPostFX.swift; sourceTree = "<group>"; };
+		A2F67004 /* BCDPostFXLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDPostFXLive.swift; sourceTree = "<group>"; };
+		A2F67005 /* BCDPostFXEngine.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BCDPostFXEngine.m; sourceTree = "<group>"; };
+		A2F67006 /* BCDPostFXEngine.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BCDPostFXEngine.h; sourceTree = "<group>"; };
+		A2F57A02 /* BCDTVOutputLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDTVOutputLive.swift; sourceTree = "<group>"; };
 		A2F5600D /* BCDPadAuto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDPadAuto.swift; sourceTree = "<group>"; };
 		A2F56006 /* BCDLosslessLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDLosslessLive.swift; sourceTree = "<group>"; };
 		A2F56008 /* BCDVTInterpLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BCDVTInterpLive.swift; sourceTree = "<group>"; };
@@ -917,6 +988,8 @@
 		A2000BA0 /* GameRecommendationsList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameRecommendationsList.swift; sourceTree = "<group>"; };
 		A2000BA1 /* GameRecommendationsSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameRecommendationsSource.swift; sourceTree = "<group>"; };
 		A2000BA2 /* recommendations.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = recommendations.json; path = ../recommended/recommendations.json; sourceTree = SOURCE_ROOT; };
+		A2000BA3 /* compatibility.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = compatibility.json; path = ../recommended/compatibility.json; sourceTree = SOURCE_ROOT; };
+		A2000BA4 /* compatibility.json.sig */ = {isa = PBXFileReference; lastKnownFileType = text; name = compatibility.json.sig; path = ../recommended/compatibility.json.sig; sourceTree = SOURCE_ROOT; };
 		A2000915 /* AutoTune.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoTune.swift; sourceTree = "<group>"; };
 		A2000916 /* AutoTuneCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoTuneCore.swift; sourceTree = "<group>"; };
 		A2000917 /* AutoTuneViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoTuneViews.swift; sourceTree = "<group>"; };
@@ -1077,8 +1150,26 @@
 				A2000B83 /* BCDSettingsAll.swift */,
 				A2000B84 /* BCDSettingsAbout.swift */,
 				A2000B85 /* BCDSettingsLive.swift */,
+				A2000B8F /* BCDLiveLogServer.swift */,
 				A2000B86 /* BCDUpdates.swift */,
 				A2000B87 /* BCDSettingsFeedback.swift */,
+				41A6D36E91A9AE757F8C9ED6 /* BCDCompatibility.swift */,
+				7E621C66D179C181B2B1FEAD /* BCDCompatibilityCore.swift */,
+				2DB6B8BADC4C3CC994BD0519 /* BCDCompatibilityLive.swift */,
+				68B2A1364B6547D62E8698D0 /* BCDCompatibilityView.swift */,
+				555D1FB4FE783BB3FC439157 /* BCDStoreCatalogView.swift */,
+				601048AD90206FBCDC3D4DC7 /* BCDMods.swift */,
+				DBD81BF57C5B042970532F09 /* BCDModsView.swift */,
+				FD654C237E6F551A4FEC2D0F /* BCDModPackages.swift */,
+				071F9701791E735FA9B35054 /* BCDModImport.swift */,
+				BE6AE86F77EA81B2A3482A6D /* BCDModsLive.swift */,
+				A2F78001 /* BCDRecommendedCatalog.swift */,
+				A2F78002 /* RecommendedCatalogAdapter.swift */,
+				A2000B88 /* BCDRecommendedCatalogView.swift */,
+				A2F78004 /* BCDRecommendedCatalogLive.swift */,
+				A2F78005 /* BCDBackgroundCPU.swift */,
+				A2F78006 /* BCDFeedbackAttach.swift */,
+				A2F78007 /* SessionForceEnd.swift */,
 				A2000BC1 /* BCDStyle.swift */,
 				C0F100000000000000000004 /* BCDThemes.json */,
 				C0F100000000000000000003 /* BCDSettingsAppearance.swift */,
@@ -1239,6 +1330,10 @@
 				A2000FB5 /* BCDGeckoSection.swift */,
 				A2000FB4 /* BCDGecko.swift */,
 				A2000FB3 /* BCDLaunchersLive.swift */,
+				A2F76001 /* SteamDesktop.swift */,
+				A2F76002 /* BCDSteamDesktop.swift */,
+				A2F76003 /* BCDSteamDesktopLive.swift */,
+				A2F76004 /* XPlaneGraphics.swift */,
 				A2000FB2 /* BCDLauncherDownload.swift */,
 				A2000FB1 /* BCDLauncherView.swift */,
 				A2000FB0 /* BCDLaunchers.swift */,
@@ -1250,6 +1345,9 @@
 				A2000612 /* chunk_zip.h */,
 				A2000613 /* lzma_shim.h */,
 				A2000614 /* zstd_edu.h */,
+				A2000D72 /* BCDAchievementPage.swift */,
+				A2000D73 /* BCDAchievementLive.swift */,
+				A2000D71 /* BCDAchievementWire.swift */,
 				A2000603 /* CMServerList.swift */,
 				A2000604 /* LicenseListBox.swift */,
 				A2000605 /* SteamConnection.swift */,
@@ -1325,6 +1423,8 @@
 				A2005414 /* BCDPencil.swift */,
 				A2005413 /* BCDGestureMap.swift */,
 				A2005412 /* BCDAimZone.swift */,
+				A2007B90 /* BCDTouchAcceleration.swift */,
+				A2007B91 /* BCDEdgeBack.swift */,
 				A2005411 /* BCDRadialLive.swift */,
 				A2005410 /* BCDRadialViews.swift */,
 				A200540F /* BCDRadial.swift */,
@@ -1364,6 +1464,14 @@
 				A2F56007 /* BCDVTInterp.swift */,
 				A2F56009 /* BCDSchedHints.swift */,
 				A2F5600C /* BCDDriveSpeed.swift */,
+				A2F57A01 /* BCDTVOutput.swift */,
+				A2F67001 /* BCDDesktopShortcuts.swift */,
+				A2F67002 /* BCDDriveFolderCleaner.swift */,
+				A2F67003 /* BCDPostFX.swift */,
+				A2F67004 /* BCDPostFXLive.swift */,
+				A2F67005 /* BCDPostFXEngine.m */,
+				A2F67006 /* BCDPostFXEngine.h */,
+				A2F57A02 /* BCDTVOutputLive.swift */,
 				A2F5600D /* BCDPadAuto.swift */,
 				A2F56006 /* BCDLosslessLive.swift */,
 				A2F56008 /* BCDVTInterpLive.swift */,
@@ -1396,6 +1504,8 @@
 				A2000BA0 /* GameRecommendationsList.swift */,
 				A2000BA1 /* GameRecommendationsSource.swift */,
 				A2000BA2 /* recommendations.json */,
+				A2000BA3 /* compatibility.json */,
+				A2000BA4 /* compatibility.json.sig */,
 				A2000915 /* AutoTune.swift */,
 				A2000916 /* AutoTuneCore.swift */,
 				A2000917 /* AutoTuneViews.swift */,
@@ -1690,6 +1800,8 @@
 				A1000040 /* prefix-template.tar.gz in Resources */,
 				A1000094 /* cacert.pem in Resources */,
 				A1000BA2 /* recommendations.json in Resources */,
+				A1000BA3 /* compatibility.json in Resources */,
+				A1000BA4 /* compatibility.json.sig in Resources */,
 				C0F200000000000000000004 /* BCDThemes.json in Resources */,
 				A1000910 /* Assets.xcassets in Resources */,
 				B1000004 /* madeira-jit.js in Resources */,
@@ -1769,8 +1881,26 @@
 				A1000B83 /* BCDSettingsAll.swift in Sources */,
 				A1000B84 /* BCDSettingsAbout.swift in Sources */,
 				A1000B85 /* BCDSettingsLive.swift in Sources */,
+				A1000B8F /* BCDLiveLogServer.swift in Sources */,
 				A1000B86 /* BCDUpdates.swift in Sources */,
 				A1000B87 /* BCDSettingsFeedback.swift in Sources */,
+				EB8A2FD12F8A34F88D03A5D3 /* BCDCompatibility.swift in Sources */,
+				97A5DE3AD8E299EC4FAC55AE /* BCDCompatibilityCore.swift in Sources */,
+				A075E96BA5098D902000B828 /* BCDCompatibilityLive.swift in Sources */,
+				1B86318C4222FF60F2C2F5E2 /* BCDCompatibilityView.swift in Sources */,
+				02CF2E0F2BCCB1F350ADADF0 /* BCDStoreCatalogView.swift in Sources */,
+				7B2EEA21E3965AF0DD26C8C2 /* BCDMods.swift in Sources */,
+				624C714C8C9AE819F5BCA3AF /* BCDModsView.swift in Sources */,
+				110826025E5C2996C36BF3F1 /* BCDModPackages.swift in Sources */,
+				7D48C30983A2A84D8A348F04 /* BCDModImport.swift in Sources */,
+				660305EC42EE866C4438B92C /* BCDModsLive.swift in Sources */,
+				A1F78001 /* BCDRecommendedCatalog.swift in Sources */,
+				A1F78002 /* RecommendedCatalogAdapter.swift in Sources */,
+				A1000B88 /* BCDRecommendedCatalogView.swift in Sources */,
+				A1F78004 /* BCDRecommendedCatalogLive.swift in Sources */,
+				A1F78005 /* BCDBackgroundCPU.swift in Sources */,
+				A1F78006 /* BCDFeedbackAttach.swift in Sources */,
+				A1F78007 /* SessionForceEnd.swift in Sources */,
 				A1000BC1 /* BCDStyle.swift in Sources */,
 				C0F200000000000000000003 /* BCDSettingsAppearance.swift in Sources */,
 				C0F200000000000000000002 /* BCDTheme.swift in Sources */,
@@ -1923,6 +2053,10 @@
 				A1000FB5 /* BCDGeckoSection.swift in Sources */,
 				A1000FB4 /* BCDGecko.swift in Sources */,
 				A1000FB3 /* BCDLaunchersLive.swift in Sources */,
+				A1F76001 /* SteamDesktop.swift in Sources */,
+				A1F76002 /* BCDSteamDesktop.swift in Sources */,
+				A1F76003 /* BCDSteamDesktopLive.swift in Sources */,
+				A1F76004 /* XPlaneGraphics.swift in Sources */,
 				A1000FB2 /* BCDLauncherDownload.swift in Sources */,
 				A1000FB1 /* BCDLauncherView.swift in Sources */,
 				A1000FB0 /* BCDLaunchers.swift in Sources */,
@@ -1931,6 +2065,9 @@
 				A100060F /* SwiftSteam/chunk_zip.c in Sources */,
 				A1000610 /* SwiftSteam/lzma_shim.c in Sources */,
 				A1000611 /* SwiftSteam/zstd_edu.c in Sources */,
+				A1000D72 /* BCDAchievementPage.swift in Sources */,
+				A1000D73 /* BCDAchievementLive.swift in Sources */,
+				A1000D71 /* BCDAchievementWire.swift in Sources */,
 				A1000603 /* SwiftSteam/Core/CMServerList.swift in Sources */,
 				A1000604 /* SwiftSteam/Core/LicenseListBox.swift in Sources */,
 				A1000605 /* SwiftSteam/Core/SteamConnection.swift in Sources */,
@@ -2005,6 +2142,8 @@
 				A1005414 /* BCDPencil.swift in Sources */,
 				A1005413 /* BCDGestureMap.swift in Sources */,
 				A1005412 /* BCDAimZone.swift in Sources */,
+				A1007B90 /* BCDTouchAcceleration.swift in Sources */,
+				A1007B91 /* BCDEdgeBack.swift in Sources */,
 				A1005411 /* BCDRadialLive.swift in Sources */,
 				A1005410 /* BCDRadialViews.swift in Sources */,
 				A100540F /* BCDRadial.swift in Sources */,
@@ -2044,6 +2183,13 @@
 				A1F56007 /* BCDVTInterp.swift in Sources */,
 				A1F56009 /* BCDSchedHints.swift in Sources */,
 				A1F5600C /* BCDDriveSpeed.swift in Sources */,
+				A1F57A01 /* BCDTVOutput.swift in Sources */,
+				A1F67001 /* BCDDesktopShortcuts.swift in Sources */,
+				A1F67002 /* BCDDriveFolderCleaner.swift in Sources */,
+				A1F67003 /* BCDPostFX.swift in Sources */,
+				A1F67004 /* BCDPostFXLive.swift in Sources */,
+				A1F67005 /* BCDPostFXEngine.m in Sources */,
+				A1F57A02 /* BCDTVOutputLive.swift in Sources */,
 				A1F5600D /* BCDPadAuto.swift in Sources */,
 				A1F56006 /* BCDLosslessLive.swift in Sources */,
 				A1F56008 /* BCDVTInterpLive.swift in Sources */,
@@ -2286,7 +2432,6 @@
 					"$(SRCROOT)/../FEX",
 				);
 				INFOPLIST_FILE = Madeira/Info.plist;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -2339,7 +2484,6 @@
 					"$(SRCROOT)/../FEX",
 				);
 				INFOPLIST_FILE = Madeira/Info.plist;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

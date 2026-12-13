@@ -2,6 +2,8 @@
  * under GPL-3.0-or-later with the Madeira Converter Exception and modified for BCD in November 2026. See THIRD-PARTY-NOTICES.md. */
 /* Portions copyright 2026 SirDank, ft7t8drgwf-wq and 125hz: code taken from https://github.com/willfaust/Madeira (pull requests #349, #353, #360 and #363; commits 4e568c1, ba617bb and ada55ec)
  * under GPL-3.0-or-later and modified for BCD in October and November 2026. See THIRD-PARTY-NOTICES.md. */
+/* Portions copyright 2026 spenstars1: reading bcd.cfg's env.* lines as bytes, taken from https://github.com/willfaust/Madeira (pull request #629, commit 0d057f1b)
+ * under GPL-3.0-or-later and modified for BCD in November 2026. See THIRD-PARTY-NOTICES.md. */
 // WineProcessBridge.m - Initialize Wine's ntdll Unix-side on iOS
 // This calls __wine_main() to bootstrap the Wine process, connecting
 // to the already-running wineserver thread.
@@ -415,15 +417,8 @@ static char *g_prefix_path = NULL;
  * seconds passed) it calls wine_session_abandon(), which does what the boot thread would have done. That work,
  * wine_session_end(), is shared with the boot thread's own tail and runs once per session.
  *
- * Program name: setprogname() keeps the POINTER it is given (Darwin's libc does not copy). Wine's
- * set_process_name (build/ntdll-unix/env_ios.c) hands it the program's file name, which lies inside exe_path[],
- * a local of wine_process_thread: on the boot thread's stack. When that thread is gone its stack is unmapped
- * and the next getprogname() in the app (ICU's date formatting on BCD's game page, XPC's name for the network
- * state in AssistantServices, ...) faults on a native thread: [mach-deliver] NATIVE-THREAD DECLINE in
- * _platform_strlen / strcmp / strncasecmp_l, at an address 0x1270-0x1670 below the boot thread's TSD base (GTA IV
- * 0x16d621a87 = exe_path + 23, where the file name starts in the program's full path; Dead Space DVXWGA, Tomb Raider
- * TXPQM1, PES 2013 B39EXN, NFS Most Wanted XM2BC1 the same shape, Dead Space after a session that ended cleanly).
- * The hook gives the app's own name back as soon as the initial process ends, and wine_session_end() again. */
+ * Modified by BCD (2026-12-02): env_ios.c retains the host's libc program name for the entire session.
+ * Restoring it on exit was too late for native readers during an active session (555GW4). */
 static volatile int g_wine_main_returned = 0;   /* __wine_main came back (or long-jumped back) on the boot thread */
 static int g_launch_exit_claim = 0;             /* the first end of the initial process is taken */
 static volatile int g_launch_exit_seen = 0;     /* ... and its code and time are stored */
@@ -431,17 +426,11 @@ static volatile int g_launch_exit_boot = 0;     /* an end of it ran on the boot 
 static volatile int g_launch_exit_code = 0;
 static volatile uint64_t g_launch_exit_ns = 0;
 static int g_session_end_claim = 0;             /* wine_session_end() has run for this session */
-static char *g_app_progname = NULL;             /* the app's own getprogname(), taken before the first session */
 
 static uint64_t wine_session_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
-
-static void wine_progname_restore(void) {
-    const char *name = __atomic_load_n(&g_app_progname, __ATOMIC_ACQUIRE);
-    if (name) setprogname(name);
 }
 
 void wine_session_note_launch_exit(int status) {
@@ -453,7 +442,6 @@ void wine_session_note_launch_exit(int status) {
         g_launch_exit_ns = wine_session_now_ns();
         __atomic_store_n(&g_launch_exit_seen, 1, __ATOMIC_RELEASE);
     }
-    wine_progname_restore();
 }
 
 /* 1: the program ended off the boot thread and __wine_main has not come back (and the session's end work has
@@ -1162,6 +1150,33 @@ static void madeira_link_wbem(NSFileManager *fm, NSString *prefix, NSString *sys
     }
     dprintf(STDERR_FILENO, "[WineProc] %s\\wbem: %d/%zu links\n", system_dir.UTF8String,
             linked, sizeof(wbem) / sizeof(wbem[0]));
+}
+
+/* Modified by BCD (2026-12-02): wine.inf registers SAPI at Speech/Common/sapi.dll.
+ * Keep the 64-bit opt-in at that location without replacing a prefix's own SAPI. */
+static BOOL madeira_link_sapi_optin(NSFileManager *fm, NSString *sys32, NSString *src, BOOL enabled)
+{
+    NSString *dir = [sys32 stringByAppendingPathComponent:@"Speech/Common"];
+    NSString *dst = [dir stringByAppendingPathComponent:@"sapi.dll"];
+    NSString *target = [fm destinationOfSymbolicLinkAtPath:dst error:nil];
+    NSString *targetDir = target.stringByDeletingLastPathComponent;
+    BOOL ours = [target isEqualToString:src] ||
+                ([target.lastPathComponent isEqualToString:@"sapi-optin.dll"] &&
+                 [targetDir.lastPathComponent isEqualToString:@"arm64ec-windows"] &&
+                 [targetDir.stringByDeletingLastPathComponent.pathExtension isEqualToString:@"app"]);
+
+    if (!enabled) {
+        if (ours) [fm removeItemAtPath:dst error:nil];
+        return NO;
+    }
+    if (![fm fileExistsAtPath:src]) return NO;
+    if ([target isEqualToString:src]) return YES;
+    if (ours) {
+        if (![fm removeItemAtPath:dst error:nil]) return NO;
+    } else if (target || [fm fileExistsAtPath:dst]) return NO;
+
+    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+    return [fm createSymbolicLinkAtPath:dst withDestinationPath:src error:nil];
 }
 
 /* The empty system directories wine.inf creates in every Wine prefix
@@ -2155,8 +2170,16 @@ static void *wine_process_thread(void *arg) {
          * game", LibraryEntry.configureLaunch) knows its title too. It passes that
          * game's App ID and install folder in MADEIRA_STEAM_APPID / MADEIRA_STEAM_APPPATH,
          * and this launch publishes the game's own identity instead of the fixed one. Both
-         * are cleared here, so no later launch inherits them. */
+         * are cleared here, so no later launch inherits them.
+         *
+         * madeira-bcd (branch steam-client, 2026-11-21, milestone M1): a Steam for Windows session (Valve's own
+         * steam.exe in the Wine desktop, SteamDesktop.swift) is the second launch that can know: Valve's client
+         * gives every game it starts that game's own identity, and the fixed one reached the client and each of
+         * its games (a hand-started steam.exe carried it: "[steam-env] fixed Steam identity published (app
+         * 356400)", 77VQJK). ContentView sets MADEIRA_STEAM_DESKTOP_SESSION=1 for that session only and clears
+         * it for every other launch, so every other launch takes the branch it took before. */
         const char *dock_session = getenv("MADEIRA_DOCK_SESSION");
+        const char *desktop_session = getenv("MADEIRA_STEAM_DESKTOP_SESSION");   /* set by the app for a Steam for Windows session; not a setting */
         const char *direct_app = getenv("MADEIRA_STEAM_APPID");    /* set by the library for one direct Steam start (Start with: The game); not a setting */
         const char *direct_path = getenv("MADEIRA_STEAM_APPPATH"); /* that game's install folder, with MADEIRA_STEAM_APPID; not a setting */
         /* madeira-bcd (lead, 2026-10-24): env.MADEIRA_STEAM_IDENTITY = none in a game's file publishes no Steam identity at all.
@@ -2175,6 +2198,11 @@ static void *wine_process_thread(void *arg) {
             unsetenv("SteamGameId");
             unsetenv("SteamAppId");
             dprintf(STDERR_FILENO, "[steam-env] BCD Dock session: no fixed Steam game identity published\n");
+        } else if (desktop_session && desktop_session[0] == '1') {
+            unsetenv("SteamAppPath");
+            unsetenv("SteamGameId");
+            unsetenv("SteamAppId");
+            dprintf(STDERR_FILENO, "[steam-env] Steam for Windows session: no fixed Steam game identity published\n");
         } else if (direct_app && direct_app[0] && strlen(direct_app) <= 10 &&
             strspn(direct_app, "0123456789") == strlen(direct_app) &&
             direct_path && (direct_path[0] == 'C' || direct_path[0] == 'c') && direct_path[1] == ':' &&
@@ -2262,6 +2290,7 @@ static void *wine_process_thread(void *arg) {
             /* ml1077: file-backed guest data tier. bcd.cfg swap-mb = cap
              * in MB; the sparse backing file lives in tmp with NO file protection so
              * the mapping survives the screen locking. See virtual_ios.c ml1077. */
+            BOOL swapFileArmedByApp = NO;
             {
                 long capMB = (long)madeira_cfg_int("swap-mb", 0);   /* ml1095: bcd.cfg swap-mb = N */
                 long poolMB = (long)madeira_cfg_int("mempool-mb", 0);   /* bcd.cfg mempool-mb = N */
@@ -2288,6 +2317,7 @@ static void *wine_process_thread(void *arg) {
                     [[NSFileManager defaultManager] removeItemAtPath:swapPath error:nil];
                     if ([[NSFileManager defaultManager] createFileAtPath:swapPath contents:nil attributes:@{NSFileProtectionKey: NSFileProtectionNone}]) {
                         setenv("MADEIRA_SWAP_FILE", swapPath.UTF8String, 1);
+                        swapFileArmedByApp = YES;
                         setenv("MADEIRA_SWAP_MB", [NSString stringWithFormat:@"%ld", capMB].UTF8String, 1);
                         /* madeira-bcd: swap-min-kb (bcd.cfg or the game's config) lowers
                          * the tier's 8 MB eligibility floor. Upstream's virtual_ios.c reads
@@ -2343,7 +2373,30 @@ static void *wine_process_thread(void *arg) {
                 NSString *text = nil;
                 if (madeira_cfg_present()) {
                     NSMutableString *acc = [NSMutableString string];
-                    NSString *cfg = [NSString stringWithContentsOfFile:[docs stringByAppendingPathComponent:@MADEIRA_CFG_FILE] encoding:NSUTF8StringEncoding error:nil];
+                    /* madeira-bcd: bcd-cfg-bytes-v1 (Madeira pull request #629, spenstars1). A byte that is not UTF-8 (a comment
+                     * saved as Windows-1252 by an editor on a PC) made the whole file nil, so no env line was exported though
+                     * build/madeira_cfg.h applied the rest of the file. Such a file is read line by line: a line that is UTF-8
+                     * stays as it is, and only the line with the stray byte is read as Latin 1. */
+                    NSString *cfg = nil;
+                    NSData *cfgData = [NSData dataWithContentsOfFile:[docs stringByAppendingPathComponent:@MADEIRA_CFG_FILE]];
+                    if (cfgData) {
+                        cfg = [[NSString alloc] initWithData:cfgData encoding:NSUTF8StringEncoding];
+                        if (!cfg) {
+                            NSMutableString *joined = [NSMutableString string];
+                            const uint8_t *cfgBytes = cfgData.bytes;
+                            NSUInteger cfgFrom = 0;
+                            for (NSUInteger i = 0; i <= cfgData.length; i++) {
+                                if (i < cfgData.length && cfgBytes[i] != '\n') continue;
+                                NSData *one = [NSData dataWithBytes:cfgBytes + cfgFrom length:i - cfgFrom];
+                                NSString *oneLine = [[NSString alloc] initWithData:one encoding:NSUTF8StringEncoding]
+                                    ?: [[NSString alloc] initWithData:one encoding:NSISOLatin1StringEncoding];
+                                [joined appendFormat:@"%@\n", oneLine];
+                                cfgFrom = i + 1;
+                            }
+                            cfg = joined;
+                        }
+                    }
+                    /* end madeira-bcd: bcd-cfg-bytes-v1 */
                     for (NSString *raw in [cfg componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
                         NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
                         NSRange eq = [line rangeOfString:@"="];
@@ -2387,6 +2440,13 @@ static void *wine_process_thread(void *arg) {
                     if (kept) {
                         fprintf(stderr, "[madeira-env] ml1184 %s=%s kept (the game's own setting); bcd.cfg's %s ignored\n",
                                 k.UTF8String, getenv(k.UTF8String), v.UTF8String);
+                        continue;
+                    }
+                    /* madeira-bcd (build 1006, MGS4 N0AFBG/8C1C18 & feedback MB689V): MADEIRA_SWAP_FILE is a file path
+                     * armed by the app when swap-mb >= 64; config lines like "env.MADEIRA_SWAP_FILE = 1" clobbered it. */
+                    if (strcmp(k.UTF8String, "MADEIRA_SWAP_FILE") == 0 && (swapFileArmedByApp || ![v hasPrefix:@"/"])) {
+                        fprintf(stderr, "[madeira-env] MADEIRA_SWAP_FILE=%s ignored (%s; use swap-mb to enable swap)\n",
+                                v.UTF8String, swapFileArmedByApp ? "app already armed the backing file" : "not an absolute path");
                         continue;
                     }
                     if (madeira_env_is_locked(k.UTF8String)) {
@@ -2433,6 +2493,11 @@ static void *wine_process_thread(void *arg) {
                     NSString *k = [[line substringWithRange:NSMakeRange(4, eq.location - 4)] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
                     NSString *v = [[line substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
                     if (!k.length) continue;
+                    if (strcmp(k.UTF8String, "MADEIRA_SWAP_FILE") == 0 && (swapFileArmedByApp || ![v hasPrefix:@"/"])) {
+                        fprintf(stderr, "[madeira-env] MADEIRA_SWAP_FILE=%s ignored (%s; use swap-mb to enable swap)\n",
+                                v.UTF8String, swapFileArmedByApp ? "app already armed the backing file" : "not an absolute path");
+                        continue;
+                    }
                     if (madeira_env_is_locked(k.UTF8String)) {
                         fprintf(stderr, "[madeira-env] %s is set by the app; "
                                 "the config value is ignored\n", k.UTF8String);
@@ -2807,15 +2872,32 @@ static void *wine_process_thread(void *arg) {
              * this session: a 64-bit program that runs "msiexec" from PATH then finds it, and Wine starts it as WoW64
              * (Paradox's launcher stub, build 585: "exec: msiexec: executable file not found in %PATH%"). Without the
              * variable a link BCD made earlier is removed. A real file or any other link named msiexec.exe is left alone. */
+            BOOL dualMsiLinked = NO;
             {
                 NSString *msiDst = [sys32Dir stringByAppendingPathComponent:@"msiexec.exe"];
                 NSString *msiSrc = [[bundlePath stringByAppendingPathComponent:@"i386-windows"] stringByAppendingPathComponent:@"msiexec.exe"];
+                NSString *msiEC = [bundlePath stringByAppendingPathComponent:@"arm64ec-windows/msiexec-dual.exe"];
+                const char *msiDual = getenv("MADEIRA_MSIEXEC_DUAL_ARCH");
                 const char *msiWant = getenv("MADEIRA_MSIEXEC_SYSTEM32");
                 struct stat msiSt;
                 const BOOL msiThere = lstat(msiDst.fileSystemRepresentation, &msiSt) == 0;
                 NSString *msiCur = (msiThere && S_ISLNK(msiSt.st_mode)) ? [fm destinationOfSymbolicLinkAtPath:msiDst error:nil] : nil;
-                const BOOL msiOurs = msiCur != nil && [msiCur hasSuffix:@"/i386-windows/msiexec.exe"];
-                if (msiWant && strcmp(msiWant, "1") == 0 && has_i386_set && [fm fileExistsAtPath:msiSrc]) {
+                const BOOL msiOurs = [msiCur hasSuffix:@"/i386-windows/msiexec.exe"] ||
+                                     [msiCur hasSuffix:@"/arm64ec-windows/msiexec-dual.exe"];
+                /* madeira-bcd (2026-11-30): the MSI workers choose their pipe by pointer width. Keep
+                 * syswow64's i386 worker and opt in to an ARM64EC worker in system32 for the x64 action. */
+                if (msiDual && !strcmp(msiDual, "1") && has_i386_set && [fm fileExistsAtPath:msiSrc] &&
+                    [fm fileExistsAtPath:msiEC] &&
+                    [fm fileExistsAtPath:[bundlePath stringByAppendingPathComponent:@"arm64ec-windows/msi-optin.dll"]] &&
+                    (!msiThere || msiOurs)) {
+                    NSString *tmp = [msiDst stringByAppendingFormat:@".%@.tmp", NSUUID.UUID.UUIDString];
+                    if ([fm createSymbolicLinkAtPath:tmp withDestinationPath:msiEC error:nil]) {
+                        dualMsiLinked = rename(tmp.fileSystemRepresentation, msiDst.fileSystemRepresentation) == 0;
+                        if (!dualMsiLinked) [fm removeItemAtPath:tmp error:nil];
+                    }
+                    if (dualMsiLinked) dprintf(STDERR_FILENO, "[msiexec-dual] system32 is ARM64EC, syswow64 stays i386\n");
+                }
+                if (!dualMsiLinked && msiWant && strcmp(msiWant, "1") == 0 && has_i386_set && [fm fileExistsAtPath:msiSrc]) {
                     if (!msiThere || msiOurs) {
                         [fm removeItemAtPath:msiDst error:nil];
                         const BOOL ok = [fm createSymbolicLinkAtPath:msiDst withDestinationPath:msiSrc error:nil];
@@ -2823,7 +2905,7 @@ static void *wine_process_thread(void *arg) {
                     } else {
                         dprintf(STDERR_FILENO, "[msiexec64] system32\\msiexec.exe exists and is not BCD's: left alone\n");
                     }
-                } else if (msiOurs) {
+                } else if (!dualMsiLinked && msiOurs) {
                     [fm removeItemAtPath:msiDst error:nil];
                     dprintf(STDERR_FILENO, "[msiexec64] removed BCD's system32\\msiexec.exe link (not asked for this session)\n");
                 }
@@ -2843,7 +2925,7 @@ static void *wine_process_thread(void *arg) {
                 static const char *const x86Tools[] = {
                     "attrib.exe", "cacls.exe", "cscript.exe", "expand.exe", "fc.exe", "find.exe", "findstr.exe", "hostname.exe",
                     "icacls.exe", "ipconfig.exe", "ping.exe", "reg.exe", "robocopy.exe", "sdbinst.exe", "setx.exe", "sort.exe",
-                    "subst.exe", "systeminfo.exe", "taskkill.exe", "tasklist.exe", "timeout.exe", "where.exe", "whoami.exe",
+                    "subst.exe", "systeminfo.exe", "taskkill.exe", "tasklist.exe", "timeout.exe", "where.exe",
                     "wmic.exe", "wscript.exe", "xcopy.exe",
                 };
                 const char *toolsWant = getenv("MADEIRA_SYSTEM32_X86_TOOLS");
@@ -3327,6 +3409,61 @@ static void *wine_process_thread(void *arg) {
                 }
             }
 
+            /* madeira-bcd (2026-11-30): Explorer's native shell32 folds its failed navigation-pane create into
+             * the same destroy path as a live pane. The separate ARM64 variant guards that NULL pointer.
+             * The per-session farm relink restores the normal ARM64 links at the next launch. */
+            {
+                const char *navpane = getenv("MADEIRA_SHELL32_NAVPANE");
+                if (navpane && !strcmp(navpane, "1")) {
+                    NSString *aaDir = [bundlePath stringByAppendingPathComponent:@"aarch64-windows"];
+                    NSString *stock = [aaDir stringByAppendingPathComponent:@"shell32.dll"];
+                    NSString *patched = [aaDir stringByAppendingPathComponent:@"shell32-navpane.dll"];
+                    if ([fm fileExistsAtPath:patched]) {
+                        NSString *sysAA64 = [prefix stringByAppendingPathComponent:@"drive_c/windows/sysaa64"];
+                        NSArray<NSString *> *dirs = use_arm64ec ? @[sysAA64] : @[sysAA64, sys32Dir];
+                        for (NSString *dir in dirs) {
+                            NSString *dst = [dir stringByAppendingPathComponent:@"shell32.dll"];
+                            NSString *present = [fm destinationOfSymbolicLinkAtPath:dst error:nil];
+                            if (![present isEqualToString:stock]) continue;
+                            NSString *tmp = [dst stringByAppendingFormat:@".%@.tmp", NSUUID.UUID.UUIDString];
+                            if (![fm createSymbolicLinkAtPath:tmp withDestinationPath:patched error:nil]) continue;
+                            if (rename(tmp.fileSystemRepresentation, dst.fileSystemRepresentation) == 0)
+                                dprintf(STDERR_FILENO, "[shell32-navpane] linked native ARM64 guard in %s\n", dir.lastPathComponent.UTF8String);
+                            else [fm removeItemAtPath:tmp error:nil];
+                        }
+                    }
+                }
+            }
+
+            /* madeira-bcd (build 1006, Discord #ideas #3): opt-in movable Windows desktop icons.
+             * Strictly gated on MADEIRA_DESKTOP=1 and MADEIRA_DESKTOP_MOVABLE_ICONS=1 (default off);
+             * links the freshly built explorer-fresh.exe (tools/patch-wine-explorer-desktop-drag.py)
+             * into sysaa64 (+ system32 when no arm64ec explorer.exe exists). Per-session farm relink
+             * restores stock explorer.exe on the next launch when off. */
+            {
+                const char *desk = getenv("MADEIRA_DESKTOP");
+                const char *movable = getenv("MADEIRA_DESKTOP_MOVABLE_ICONS");
+                if (desk && !strcmp(desk, "1") && movable && !strcmp(movable, "1")) {
+                    NSString *aaDir = [bundlePath stringByAppendingPathComponent:@"aarch64-windows"];
+                    NSString *patched = [aaDir stringByAppendingPathComponent:@"explorer-fresh.exe"];
+                    if ([fm fileExistsAtPath:patched]) {
+                        NSString *sysAA64 = [prefix stringByAppendingPathComponent:@"drive_c/windows/sysaa64"];
+                        NSMutableArray<NSString *> *dirs = [NSMutableArray arrayWithObject:sysAA64];
+                        if (!use_arm64ec || ![fm fileExistsAtPath:[[bundlePath stringByAppendingPathComponent:@"arm64ec-windows"]
+                                                                  stringByAppendingPathComponent:@"explorer.exe"]])
+                            [dirs addObject:sys32Dir];
+                        for (NSString *dir in dirs) {
+                            NSString *dst = [dir stringByAppendingPathComponent:@"explorer.exe"];
+                            NSString *tmp = [dst stringByAppendingFormat:@".%@.tmp", NSUUID.UUID.UUIDString];
+                            if (![fm createSymbolicLinkAtPath:tmp withDestinationPath:patched error:nil]) continue;
+                            if (rename(tmp.fileSystemRepresentation, dst.fileSystemRepresentation) == 0)
+                                dprintf(STDERR_FILENO, "[desktop-movable-icons] linked explorer-fresh.exe in %s\n", dir.lastPathComponent.UTF8String);
+                            else [fm removeItemAtPath:tmp error:nil];
+                        }
+                    }
+                }
+            }
+
             /* madeira-bcd: env.MADEIRA_OPTIN_DLLS = dxva2,evr (comma or semicolon separated) runs each
              * listed <name>-optin.dll that this build ships (tools/build-wine-extra-dlls.sh, OPTIN_WANT)
              * as <name>.dll, as MADEIRA_WER and MADEIRA_WINTYPES above. Fort Solis and DRAGON BALL
@@ -3352,7 +3489,10 @@ static void *wine_process_thread(void *arg) {
                     }
                 }
                 if ([wanted containsObject:@"evr"]) [wanted addObject:@"dxva2"];
+                if (dualMsiLinked) [wanted addObjectsFromArray:@[@"msi", @"mspatcha", @"odbccp32", @"sxs", @"rstrtmgr"]];
                 if ([wanted containsObject:@"sfc"]) [wanted addObject:@"sfc_os"];
+                /* madeira-bcd (M1-S10, build 708): BCD's icuin.dll (ICU's i18n library) imports icuuc.dll, so listing icuin brings icuuc, as evr brings dxva2. */
+                if ([wanted containsObject:@"icuin"]) [wanted addObject:@"icuuc"];
                 /* madeira-bcd (round 630, agent U S2; Football Manager 27 88YTP3): env.MADEIRA_ZERO_MITIGATION_POLICY = 1 is read only by the
                  * opt-in kernelbase (wine dlls/kernelbase/process.c), so the key brings it along: one line in a game's file (or one tried
                  * by the app) is enough. Unset or any other value: the list is as written. */
@@ -3372,6 +3512,16 @@ static void *wine_process_thread(void *arg) {
                 }
                 if (([wanted containsObject:@"wmadmod"] || [wanted containsObject:@"wmvdecod"] || [wanted containsObject:@"mfasfsrcsnk"]) && !getenv("MADEIRA_WG_64BIT")) setenv("MADEIRA_WG_64BIT", "1", 0);
                 NSString *ecDir = [bundlePath stringByAppendingPathComponent:@"arm64ec-windows"];
+                NSString *sapiSource = [ecDir stringByAppendingPathComponent:@"sapi-optin.dll"];
+                BOOL wantSAPI = [wanted containsObject:@"sapi"];
+                BOOL linkedSAPI = madeira_link_sapi_optin(fm, sys32Dir, sapiSource, wantSAPI);
+                if (wantSAPI && [fm fileExistsAtPath:sapiSource]) {
+                    [wanted removeObject:@"sapi"];
+                    if (linkedSAPI)
+                        dprintf(STDERR_FILENO, "[WineProc] MADEIRA_OPTIN_DLLS: sapi.dll -> sapi-optin.dll (Speech/Common)\n");
+                    else
+                        dprintf(STDERR_FILENO, "[WineProc] SAPI opt-in: the existing Speech/Common DLL was kept or the link was unavailable\n");
+                }
                 NSArray *optDirs = use_arm64ec
                     ? @[ [prefix stringByAppendingPathComponent:@"drive_c/windows/sysx64"], sys32Dir ]
                     : @[ [prefix stringByAppendingPathComponent:@"drive_c/windows/sysx64"] ];
@@ -3379,6 +3529,7 @@ static void *wine_process_thread(void *arg) {
                     if (![file hasSuffix:@"-optin.dll"]) continue;
                     NSString *name = [file substringToIndex:file.length - 10];
                     if ([name isEqualToString:@"wer"] || [name isEqualToString:@"wintypes"]) continue;
+                    if ([name isEqualToString:@"sapi"]) continue;
                     NSString *src = [ecDir stringByAppendingPathComponent:file];
                     NSString *dll = [name stringByAppendingString:@".dll"];
                     if ([wanted containsObject:name]) {
@@ -3966,16 +4117,16 @@ static void *wine_process_thread(void *arg) {
          * affected. MADEIRA_WAIT_CHILDREN=0 ends the session with the main
          * process, as before. */
         {
-            extern int madeira_live_game_children(char *buf, int len, double max_age);
+            extern int madeira_live_game_children(char *buf, int len, double max_age, int main_exit);
             const char *wc = getenv("MADEIRA_WAIT_CHILDREN");
             char names[256];
-            int n = madeira_live_game_children(names, sizeof names, 60.0);
+            int n = madeira_live_game_children(names, sizeof names, 60.0, wine_ios_exit_code);
             if (n > 0 && !(wc && wc[0] == '0')) {
                 dprintf(STDERR_FILENO, "[WineProc] madeira-bcd: the main process exited but %d child process(es) "
                         "it started still run (%s) -- a launcher started the game; the session goes on until "
                         "they exit (MADEIRA_WAIT_CHILDREN=0 ends it with the main process)\n", n, names);
                 unsigned ticks = 0;
-                while ((n = madeira_live_game_children(names, sizeof names, -1.0)) > 0) {
+                while ((n = madeira_live_game_children(names, sizeof names, -1.0, wine_ios_exit_code)) > 0) {
                     usleep(200 * 1000);
                     /* madeira-bcd (round 624, agent R S26; 1EXE6P): at 10 s and 30 s too, not only every 60 s (an installs-only session
                      * offers its restart 45 s after the batch: the line names what keeps it open before that) */
@@ -4023,7 +4174,6 @@ static void wine_session_end(void)
     }
     if (__atomic_exchange_n(&g_session_end_claim, 1, __ATOMIC_ACQ_REL)) return;
     g_wine_running = 0;
-    wine_progname_restore();
     /* ml1184: these belong to the launch that just ended; a later session in this app
      * run gets its own from its game, or bcd.cfg's. */
     unsetenv("MADEIRA_FASTSYNC"); unsetenv("MADEIRA_FASTSYNC_SEM");
@@ -4187,14 +4337,10 @@ int wine_process_start(const char *prefix_path) {
 
     LOG("Starting Wine process with prefix: %{public}s", prefix_path);
 
-    /* madeira-bcd (round 577, "Session end" above): this session's own bookkeeping, and the app's own program
-     * name, taken once before any session has handed setprogname() a pointer of its own. */
-    if (!g_app_progname) {
-        const char *own = getprogname();
-        if (own && *own) __atomic_store_n(&g_app_progname, strdup(own), __ATOMIC_RELEASE);
-    }
+    /* madeira-bcd (round 577, "Session end" above): reset this session's exit bookkeeping. */
     g_wine_main_returned = 0; g_launch_exit_claim = 0; g_launch_exit_seen = 0; g_launch_exit_boot = 0;
     g_launch_exit_code = 0; g_launch_exit_ns = 0; g_session_end_claim = 0;
+    { extern void madeira_child_table_new_session(void); madeira_child_table_new_session(); }   /* madeira-bcd (round 707, G1-S15): no process of an earlier session counts in this one */
 
     g_wine_running = 1;
 

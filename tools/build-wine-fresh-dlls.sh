@@ -62,10 +62,17 @@ patch-wine-vkd3d-keyword-names.py @W@
 patch-wine-d3dx-hresult.py @W@
 patch-wine-d3dcompile-diag.py @W@
 patch-wine-vkd3d-hlsl-fail-dump.py @W@
+patch-wine-vkd3d-sm1-texld.py @W@
+patch-wine-vkd3d-loop-fallback.py @W@
 patch-wine-rpc-np-diag.py @W@
+patch-wine-rpc-assoc-rebind.py @W@
 patch-wine-cpu-error-diag.py @W@
 patch-wine-msgbox-timeout.py @W@
 patch-wine-wintrust-diag.py @W@
+patch-wine-wintrust-root-pin.py @W@
+patch-wine-mf-session-keep-node.py @W@
+patch-wine-wmreader-compressed-streams.py @W@
+patch-wine-mfplat-d3d9-discard-copy.py @W@
 patch-wine-woa-recheck.py @W@/dlls/ntdll/sync.c @W@/dlls/ntdll/unix/sync.c
 patch-wine-woa-wake-order.py @W@/dlls/ntdll/sync.c
 patch-wine-x64-machine.py @W@
@@ -83,6 +90,8 @@ patch-wine-wow64-token-null-sid.py @W@
 patch-wine-kernel32-usd-direct.py @W@/dlls/kernel32/sync.c
 patch-wine-xinput-vibration.py @W@/dlls/xinput1_3/main.c
 patch-wine-wgi-host-pads.py @W@/dlls/windows.gaming.input
+patch-wine-apiset-memory-1-1-7.py @W@
+patch-wine-explorer-desktop-drag.py @W@
 "
 
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/wine-fresh-stage.XXXXXX")"
@@ -131,17 +140,24 @@ shipped=0; same=0; failed=""
 wanted() {
     local mdir
     case " ${FRESH_EXCLUDE:-} " in *" $2 "*) [ "$2" != ntdll.dll ] && return 1 ;; esac   # FRESH_EXCLUDE="shell32.dll wined3d.dll": names left out (size)
+    # The Explorer navigation-pane crash is in the native ARM64 DLL. It has its own session switch.
+    if [ "$2" = shell32.dll ]; then
+        [ "$1" = aarch64 ]
+        return
+    fi
     [ "$1" = aarch64 ] && [ "$2" != ntdll.dll ] && [ "$AARCH64" = patched ] || return 0
     mdir="$(printf '%s' "$3" | cut -d/ -f1,2)"
     case "$IMPACTED" in *" $mdir "*) return 0 ;; esac
     return 1
 }
 
-# finish_and_decide ARCH NAME BUILT SHIPDIR -> ships SHIPDIR/<stem>-fresh.<ext> unless the rebuild is the committed file
+# finish_and_decide ARCH NAME BUILT SHIPDIR -> ships the variant unless the rebuild is the committed file
 finish_and_decide() {   # ARCH NAME BUILT SHIPDIR TARGET
-    local arch="$1" name="$2" built="$3" dir="$4" base stem ext out tmp keep="" pad=0x10000 mdir
+    local arch="$1" name="$2" built="$3" dir="$4" base stem ext variant out tmp keep="" pad=0x10000 mdir
     stem="${name%.*}"; ext="${name##*.}"
-    out="$dir/$stem-fresh.$ext"
+    variant="$stem-fresh.$ext"
+    [ "$name" = shell32.dll ] && variant="shell32-navpane.dll"
+    out="$dir/$variant"
     tmp="$STAGE/finished-$arch-$name"
     base="$STAGE/committed-$arch-$name"
     # the committed blob when the name is tracked (the folder may hold a rebuild of it made by another step), else the file in the folder
@@ -171,7 +187,7 @@ finish_and_decide() {   # ARCH NAME BUILT SHIPDIR TARGET
     else
         cp "$tmp" "$out.tmp" && mv "$out.tmp" "$out"
         shipped=$((shipped + 1))
-        printf '%s\t%s\t%s\t%s\n' "$arch" "$stem-fresh.$ext" "$(cut -c1-80 "$STAGE/same.txt" 2>/dev/null || echo new)" "$(shasum -a 256 "$out" | cut -d' ' -f1)" >> "$MANIFEST"
+        printf '%s\t%s\t%s\t%s\n' "$arch" "$variant" "$(cut -c1-80 "$STAGE/same.txt" 2>/dev/null || echo new)" "$(shasum -a 256 "$out" | cut -d' ' -f1)" >> "$MANIFEST"
     fi
 }
 

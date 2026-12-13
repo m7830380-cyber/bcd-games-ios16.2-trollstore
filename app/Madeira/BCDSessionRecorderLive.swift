@@ -138,6 +138,8 @@ func winiosPhase(_ name: String) {
 
     private var started: Date?
     private var entry: LibraryEntry?
+    /// The app's count of frames made (bcd_frame_made_count) when the session began.
+    private var madeAtStart: UInt64 = 0
     private var thermalPeak = 0
     private var lowPowerSeen = false
     private var observers: [NSObjectProtocol] = []
@@ -154,6 +156,7 @@ func winiosPhase(_ name: String) {
         self.entry = entry
         started = Date()
         bcd_frame_stats_begin()
+        madeAtStart = bcd_frame_made_count()
         let process = ProcessInfo.processInfo
         thermalPeak = BCDHUDLive.thermalLevel(process.thermalState)
         lowPowerSeen = process.isLowPowerModeEnabled
@@ -228,6 +231,8 @@ func winiosPhase(_ name: String) {
         out.worstMs = Double(frames.worst_us) / 1000
         out.stalls = frames.stalls
         out.stallSeconds = Double(frames.stall_us) / 1e6
+        let made = bcd_frame_made_count()
+        out.made = made >= madeAtStart ? made - madeAtStart : 0
         if let memory = BCDHUDLive.memory() {
             out.peakMB = max(memory.peakMB, memory.footprintMB)
             out.limitMB = memory.availableMB > 0 ? memory.footprintMB + memory.availableMB : nil
@@ -278,12 +283,11 @@ func winiosPhase(_ name: String) {
 
     func recoverUnfinished() {
         let phase = BCDStartPhase.take()   // read and removed here; the [session] line below names it when a marker is found
-        // madeira-bcd (round 624, agent N S16; 0ZHPYJ): "pool-alloc-begin" is written before the JIT memory request and "pool-ready" as soon
-        // as it returns, failed or not; a run whose last phase is the first never came back from it (the process is stopped while the
-        // debugger serves it). Said once, with or without a marker (the question may be turned off).
+        // madeira-bcd 2026-11-29 (M908P4): this phase spans the debugger requests, mapping and pool setup.
+        // Even when an earlier request answered, the app can still stop before pool-ready. Report the phase once.
         if let phase, phase.name == "pool-alloc-begin", Date().timeIntervalSince1970 - phase.at < 86400 {
-            LogStore.shared.log("[jit-pool] the last run ended inside the JIT memory request (\(max(0, Int(Date().timeIntervalSince1970 - phase.at)) / 60) min ago); told once")
-            MemoryRightsNotice.shared.lastStartStoppedInPoolRequest()
+            LogStore.shared.log("[jit-pool] the last run ended during JIT pool setup (\(max(0, Int(Date().timeIntervalSince1970 - phase.at)) / 60) min ago); told once")
+            MemoryRightsNotice.shared.lastStartStoppedDuringPoolSetup()
         }
         guard let url = Self.markerURL, let data = try? Data(contentsOf: url) else { return }
         // One question per session, whatever the answer: the marker goes now.
@@ -374,7 +378,7 @@ func winiosPhase(_ name: String) {
 
     /// The root screen's controller when nothing is presented over it.
     static func presenter() -> UIViewController? {   // not private: the debug run's question (BCDHelpLive.swift) uses it
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scenes = UIApplication.shared.bcdAppScenes
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
         guard let root = scene?.keyWindow?.rootViewController, root.presentedViewController == nil else { return nil }
         return root
@@ -418,7 +422,7 @@ func winiosPhase(_ name: String) {
     }
 
     private static func topAnywhere() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scenes = UIApplication.shared.bcdAppScenes
         var top = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.keyWindow?.rootViewController
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
         return top

@@ -445,7 +445,7 @@ enum TouchLayoutKind: String {
         for c in controls {
             switch c.action {
             case .pad(let name): if TouchPadAction.supported(name) { pad = true }
-            case .key, .mouseLeft, .mouseRight, .joystickWASD, .joystickArrows, .keyboardToggle: keys = true
+            case .key, .mouseLeft, .mouseRight, .mouseMiddle, .wheelUp, .wheelDown, .joystickWASD, .joystickArrows, .keyboardToggle: keys = true
             case .none: break
             }
         }
@@ -691,7 +691,7 @@ final class ControlPresetsModel: ObservableObject {
 
     /// The landscape screen the overlay is laid out on.
     static func currentScreen() -> ControlPresetScreen {
-        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = UIApplication.shared.bcdAppScenes
             .flatMap(\.windows).first { $0.isKeyWindow }
         guard let window, window.bounds.width > 0 else { return .referencePhone }
         let i = window.safeAreaInsets
@@ -829,11 +829,17 @@ final class ControlPresetsModel: ObservableObject {
     func editingEnded(baseline: [TouchControl]) {
         guard Self.enabled else { return }
         let m = TouchControlsModel.shared
-        guard let id = m.layoutID else { return }
+        guard let id = m.layoutID else {
+            if baseline != m.controls {
+                syncSharedLayoutToGames(from: baseline, layoutID: nil, to: m.controls, newLayoutID: nil)
+            }
+            return
+        }
         if ControlPresetStore.isBuiltIn(id) {
             if baseline != m.controls {
                 m.layoutID = nil
                 log("edited built-in kept as unsaved controls=\(m.controls.count)")
+                syncSharedLayoutToGames(from: baseline, layoutID: id, to: m.controls, newLayoutID: nil)
             }
             return
         }
@@ -842,5 +848,23 @@ final class ControlPresetsModel: ObservableObject {
         store = s
         persist()
         log("saved custom layout controls=\(m.controls.count)")
+        if baseline != m.controls {
+            syncSharedLayoutToGames(from: baseline, layoutID: id, to: m.controls, newLayoutID: id)
+        }
+    }
+
+    private func syncSharedLayoutToGames(from baseline: [TouchControl], layoutID: String?, to updated: [TouchControl], newLayoutID: String?) {
+        let library = LibraryModel.shared
+        guard library.current == nil else { return }
+        for var entry in library.entries where entry.controls == baseline {
+            if newLayoutID != nil, entry.controlLayout == layoutID {
+                entry.controls = updated
+                library.save(entry)
+            } else if entry.controlLayout == nil || (layoutID != nil && entry.controlLayout == layoutID) {
+                entry.controls = nil
+                entry.controlLayout = nil
+                library.save(entry)
+            }
+        }
     }
 }

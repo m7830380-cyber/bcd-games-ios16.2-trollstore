@@ -200,10 +200,19 @@ jobs:
       - name: Check Send logs to BCD
         run: python3 tests/host/check-log-upload.py --require-swift
 
+      - name: Check live log access
+        run: python3 tests/host/check-live-log-server.py
+
       # The performance trace (round 604; BCDPerfTrace*.swift): one line a second, an hour at most, the newest 20 kept, sent after a log's
       # last line when the player turned it on (or a guided debug run did), nothing at all while it is off, and tools/log-facts.py reading it.
       - name: Check the performance trace
         run: python3 tests/host/check-bcd-perftrace.py --require-swift
+
+      - name: Check BCD compatibility results, FPS samples and Steam achievements
+        run: python3 tests/host/check-bcd-tester-features.py
+
+      - name: Check reversible BCD mod packages
+        run: python3 tests/host/check-bcd-mod-packages.py
 
       # Help with a game (round 604; BCDHelpCore/BCDGameHelp/BCDReadinessCore.swift and their live sides): the guided debug run (nothing sent unless the
       # player taps Send, the trace and the detailed log asked for by the session only), game feedback through the existing Feedback intake, and the
@@ -242,6 +251,23 @@ jobs:
       # section's place after Logs, and the pull tool never printing the key.
       - name: Check Settings › Feedback
         run: python3 tests/host/check-feedback.py --require-swift
+
+      # Settings › Recommended settings (round 707, owner 2026-11-22): the model, stores, search, which build has a line, over
+      # recommended/recommendations.json.
+      - name: Check the recommended settings catalog
+        run: python3 tests/host/check-recommended-catalog.py --require-swift
+
+      # Settings › Memory & performance › CPU limit in the background (round 707, A2 F11).
+      - name: Check the background CPU limit row
+        run: python3 tests/host/check-background-cpu.py --require-swift
+
+      # Settings › Feedback › Attach my last game's log (round 707, A2 F15).
+      - name: Check the feedback log attachment
+        run: python3 tests/host/check-feedback-attach.py --require-swift
+
+      # End the game now (round 707, G1 S15): 45 s after a Close that did nothing.
+      - name: Check End the game now
+        run: python3 tests/host/check-session-force-end.py --require-swift
 
       # A newer BCD, said at most once a day (BCDUpdateCheck.swift, BCDUpdateNotice.swift): the source's shape
       # as tools/update-altsource.py writes it, the build compare, the day key, one host with a size cap, the
@@ -398,6 +424,18 @@ jobs:
       - name: Check audio downmix
         run: python3 tests/host/check-audio-downmix.py
 
+      # audio clock guard prevents unsigned wrap and monotonic position rewinds (Madeira #655)
+      - name: Check audio clock guard
+        run: sh tests/host/test-audio-clock-guard.sh
+
+      # child master-socket slots are reused once exited (Madeira #609)
+      - name: Check proc socket reuse
+        run: python3 tests/host/check-proc-socket-reuse.py
+
+      # wineserver send_thread_signal caches the thread Mach send right (Madeira #656)
+      - name: Check wineserver sendport cache
+        run: python3 tests/host/check-wineserver-sendport-cache.py
+
       # the 32-bit audio driver table keeps the 64-bit table's 37 slots and the render-scratch allocator keeps a guest ceiling.
       - name: Check audio wow64
         run: python3 tests/host/check-audio-wow64.py
@@ -433,6 +471,12 @@ jobs:
       # touch-control layouts and built-in presets (Foundation-only Swift blocks compiled on the host)
       - name: Check control presets
         run: python3 tests/host/check-control-presets.py
+
+      # Upstream Madeira #661: shell helper functions must be defined above their first call.
+      - name: Check shell function definitions precede their calls
+        run: |
+          python3 tests/host/check-sh-functions-defined-first.py --self-test
+          python3 tests/host/check-sh-functions-defined-first.py
 
       # SwapDeviceContextState patch and the opt-in source build of DXMT's 64-bit d3d11.dll.
       - name: Check d3d11 src
@@ -488,6 +532,7 @@ jobs:
           python3 tests/host/check-fex-thread-init-nomem.py
           python3 tests/host/check-fex-exit-runaway.py
           python3 tests/host/check-fex-inval-null-thread.py
+          python3 tests/host/check-fex-section-skip.py
           python3 tests/host/check-fex-processorid.py
           python3 tests/host/check-fex-moffs-rip.py
           python3 tests/host/check-ntdll-rtcs-null-area.py
@@ -496,6 +541,8 @@ jobs:
           python3 tests/host/check-fex-repne-bit-ops.py
           python3 tests/host/check-fex-dep-promote-stale.py
           python3 tests/host/check-fex-pool-alloc-null.py
+          python3 tests/host/check-fex-lookup-cache-nomem.py
+          python3 tests/host/check-dxil-gs-object-library.py
           python3 tests/host/check-fex-process-term.py
           python3 tests/host/check-fex-wow-recursive-tcm.py
           python3 tests/host/check-fex-notify-nocpuarea.py
@@ -521,6 +568,7 @@ jobs:
           python3 tests/host/check-d9-texfmt.py
           python3 tests/host/check-d9-query-stuck.py
           python3 tests/host/check-d11-query-stuck.py
+          python3 tests/host/check-d11-query-park.py
           python3 tests/host/check-soft-pool-decommit.py
           python3 tests/host/check-mem-burst.py
 
@@ -929,6 +977,18 @@ jobs:
       - name: Check replay split
         run: python3 tests/host/check-replay-split.py
 
+      # ml1437 reset latency: submission age and blocked ratio, gated on replay-split.
+      - name: Check reset latency
+        run: python3 tests/host/check-reset-latency.py
+
+      # ml1439 slow command-buffer composition table: writer exclusion and reader validation.
+      - name: Check cbmeta table
+        run: python3 tests/host/check-cbmeta-table.py
+
+      # ml1430 perf window: mad_perf_present resets its window clock and counters before logging completes.
+      - name: Check d3d12 perf window
+        run: python3 tests/host/check-d3d12-perf-window.py
+
       # media packaging gate (tools/check-wine-media-dlls.py): WMVCORE/winegstreamer exports, imports, forwarders, delay imports.
       - name: Check wine media dlls
         run: python3 tests/host/check-wine-media-dlls.py
@@ -1108,7 +1168,7 @@ jobs:
       # modules (see the notes in the scripts).
       - name: Check the PE ntdll's MSVC C++ throw diagnostic patch (applied by no step)
         run: python3 tests/host/check-ntdll-cxx-diag.py
-      - name: Check the shell32 navigation-pane guard patch (applied by no step)
+      - name: Check the shell32 navigation-pane guard patch
         run: python3 tests/host/check-shell32-navpane-null.py
 
       # madeira-bcd (night round 2026-11-11, Glyphica 8YHNJ0, G5 S7): kernelbase-optin.dll names what GetProcessMitigationPolicy did and exports
@@ -1224,6 +1284,9 @@ jobs:
       # for word, every catalog key, and the classic settings kept reachable.
       - name: Check BCD's Settings
         run: python3 tests/host/check-bcd-settings.py
+
+      - name: Check left-edge Back stays outside game sessions
+        run: python3 tests/host/check-bcd-edge-back.py
 
       # External drives (Settings > Storage > External drives, C:\External\<name> and a drive letter; ExternalDrives.swift and
       # ExternalStorage.swift from Madeira #464; docs/EXTERNAL-STORAGE.md): the sources' rules, Madeira's guards (registrations,
@@ -1600,11 +1663,21 @@ jobs:
 
       # madeira-bcd (KosmicKrisp; docs/VULKAN.md): Mesa's Vulkan on Metal 4 as a third dylib in app/Madeira/gl/, for a game whose own file says
       # vulkan = kosmickrisp (iOS 26 and a Metal 4 GPU; every other game and every other device never loads it). build-kosmickrisp-bcd.sh fetches the
-      # sources by checksum or commit (Mesa b39d173c with the Playport authors' 31 patches and BCD's four; SPIRV-Tools and SPIRV-LLVM-Translator for the build
+      # sources by checksum or commit (Mesa b39d173c with the Playport authors' 31 patches and BCD's five; SPIRV-Tools and SPIRV-LLVM-Translator for the build
       # machine's compilers) and needs Homebrew's llvm. The result is cached on the scripts and the patches. A failure here only warns: no list and
       # no auto-tune rule turns this driver on, and a bundle without it keeps Vulkan off for such a game and says so in the log.
       - name: Check the KosmicKrisp build routes
         run: python3 tests/host/check-playport-mesa-profile.py
+      # madeira-bcd (build 703; X-Plane 12: Apple frame interpolation had no effect on a Vulkan game): BCD's 0036 adds Apple's VideoToolbox frame
+      # interpolation to KosmicKrisp's Metal WSI with MADEIRA_VT_INTERP only. The check takes the module out of the patch, compiles its rules and the
+      # module for iOS 26, and runs it on this Mac against a real Metal device and VideoToolbox (a moving bar; every picture checked at its phase).
+      - name: Check Apple frame interpolation in KosmicKrisp
+        run: python3 tests/host/check-kk-vt-interp.py
+      # madeira-bcd (build 706; X-Plane 12): Lossless Scaling's frame generation in KosmicKrisp's present, on 0036's stand-ins and worker
+      # (wsi_common_metal_lsfg.m, GPL-3.0-or-later, the pass chain of BCD's DXMT port). With the app's MADEIRA_LSFG_HOST_CTL only. The check
+      # compares the chain with DXMT's and runs the driver's code on this Mac with shaders of its own (Lossless Scaling's are not in BCD).
+      - name: Check Lossless Scaling in KosmicKrisp
+        run: python3 tests/host/check-kk-lsfg.py
       - name: Restore KosmicKrisp (Mesa's Vulkan on Metal 4)
         id: kkcache
         uses: actions/cache/restore@v4
@@ -1647,6 +1720,19 @@ jobs:
       - name: Put the kk-retry shim in front of KosmicKrisp
         continue-on-error: true
         run: bash build/mesa-ios/kk-retry/build.sh
+
+      # madeira-bcd (build 706): the shader translator for Lossless Scaling on a Vulkan game, gl/libbcd-dxbc-msl.dylib: Wine's vkd3d-shader
+      # (libs/vkd3d, LGPL-2.1-or-later) with BCD's MSL additions (build/vkd3d-msl), built from a copy of that folder. The app loads it only
+      # when a vulkan = kosmickrisp game starts with Lossless Scaling on, to turn the person's own shaders into Metal for the driver. A
+      # failure here only warns: such a game then gets no Lossless Scaling, and the log says why.
+      - name: Check the shader translator (vkd3d-shader's MSL target)
+        run: python3 tests/host/check-vkd3d-msl.py --wine wine
+      - name: Build the shader translator for iOS
+        continue-on-error: true
+        run: |
+          bash build/vkd3d-msl/build.sh wine app/Madeira/gl ios
+          mv -f app/Madeira/gl/libbcd-dxbc-msl.LICENSE.txt app/Madeira/licenses/libbcd-dxbc-msl.LICENSE.txt
+          mv -f app/Madeira/gl/libbcd-dxbc-msl.SOURCE.txt app/Madeira/licenses/libbcd-dxbc-msl.SOURCE.txt
 
       # Round 669 (bcd-games #57, RageMC; MoltenVK commits after v1.4.2, open MoltenVK pull requests and github.com/nivogli/MoltenVK; build/moltenvk-ios/
       # build-patched.sh): a second, PATCHED MoltenVK as gl/libMoltenVK_patched.dylib, for a game whose own file says vulkan = moltenvk-patched (Zink
@@ -1773,6 +1859,13 @@ jobs:
         run: |
           python3 tests/host/check-globalroot.py
           python3 tools/patch-wine-globalroot.py wine/dlls/ntdll/unix/file.c
+
+      # Round 707 (M3 S2; DOOM 3: BFG Edition 705H3D): glIsSync(0) and glDeleteSync(0) on BCD's OpenGL no longer read through NULL in
+      # opengl32's unix side (get_unix_sync); only gl-backend = zink / gles sessions reach it.
+      - name: Check and patch opengl32's NULL sync
+        run: |
+          python3 tests/host/check-gl-null-sync.py
+          python3 tools/patch-wine-gl-null-sync.py wine
 
       - name: Check and patch opt-in app-local DLL reads
         run: |
@@ -1913,7 +2006,7 @@ jobs:
       - name: Check virtual storage device contracts
         run: python3 tests/host/check-storage-device.py
 
-      - name: Check paired IPA and OTA publication contracts
+      - name: Check the BCD IPA and OTA publication contracts
         run: python3 tests/host/check-ota-variants.py
 
       - name: Check the app's iOS 18 minimum
@@ -2073,6 +2166,18 @@ jobs:
         run: |
           python3 tests/host/check-vkd3d-hlsl-fail-dump.py
           python3 tools/patch-wine-vkd3d-hlsl-fail-dump.py wine
+          python3 tests/host/check-vkd3d-sm1-texld.py
+          python3 tools/patch-wine-vkd3d-sm1-texld.py wine
+          python3 tools/patch-wine-vkd3d-half-arithmetic.py wine
+
+      # madeira-bcd (round 707, S.T.A.L.K.E.R. Call of Pripyat 13CYSY): env.MADEIRA_HLSL_LOOP_FALLBACK = 1 (or a copy count from 8 to 256; a game's
+      # row sets it) writes a loop vkd3d-shader cannot unroll (a trip count read from a texture) as that many guarded copies of its body for a
+      # Shader Model 1-3 target, whose writer has no loop instruction ("E5017 ... Instruction type HLSL_IR_LOOP": accum_volumetric_sun, the R2
+      # sun shafts). Off by default and below Shader Model 4 only; a source that compiled before is byte for byte the same. The i386 farm builds it.
+      - name: Patch wine vkd3d-shader to write a loop it cannot unroll as guarded copies (opt-in)
+        run: |
+          python3 tests/host/check-vkd3d-loop-fallback.py
+          python3 tools/patch-wine-vkd3d-loop-fallback.py wine
 
       # madeira-bcd (build 660, Madeira #575: Wine fork commits 8be7412f882 + ddf92babc5b by 125hz, in the wine submodule): vkd3d-shader's
       # fx_2_0 writer emits sampler state blocks, pass assignments and their resource records; an effect compiled from text at run time
@@ -2089,7 +2194,10 @@ jobs:
       # madeira-bcd: [rpc-np] names the status of a failed RPC named-pipe read (Steam's CEG service
       # install and RockstarService failed their svcctl bind with 1726, build 574). Logging only.
       - name: Patch wine rpcrt4 named-pipe diagnostics
-        run: python3 tools/patch-wine-rpc-np-diag.py wine
+        run: |
+          python3 tools/patch-wine-rpc-np-diag.py wine
+          python3 tests/host/check-rpc-assoc-rebind.py
+          python3 tools/patch-wine-rpc-assoc-rebind.py wine
 
       # madeira-bcd: [msgbox-origin] / [pf-xmmi64] name the CPU check Burnout Paradise fails ("CPU Error ...
       # does not support the SSE2 Command Set", build 574 log AQY7NM; CPUID and the PF_XMMI64 tables say
@@ -2108,6 +2216,37 @@ jobs:
       # "Failed to load SteamAPI" after a signature check). Log only, on failure paths, capped. Same reach as the step above.
       - name: Patch wine wintrust diagnostics
         run: python3 tools/patch-wine-wintrust-diag.py wine
+
+      # madeira-bcd (round 707, M3 S18): env.MADEIRA_CODESIGN_ROOTS = 1 trusts the code-signing root VeriSign Class 3 Public Primary CA - G5
+      # (pinned by its SHA-256) for wintrust's own signer chains only, never the root store (METAL GEAR SOLID V's steam_api64.dll). Same reach.
+      - name: Patch wine wintrust code-signing root pin
+        run: python3 tools/patch-wine-wintrust-root-pin.py wine
+
+      # madeira-bcd (upstream check 2026-11-25; Madeira's Wine fork pull request #78 by wenze-allen): a Media Foundation session keeps an
+      # output node whose renderer cannot initialize its video sample allocator (the node and every node after it were dropped, the session
+      # started and never asked for a sample), where the allocator init failed. Failure path only; a node whose allocator initializes is as before.
+      # The i386 farm's mf.dll; the 64-bit mf.dll is a committed binary: tools/build-wine-fresh-dlls.sh applies it again (env.MADEIRA_WIN64_FRESH = 1).
+      - name: Patch wine mf session to keep a renderer node without a sample allocator
+        run: python3 tools/patch-wine-mf-session-keep-node.py wine
+
+      # madeira-bcd (same pull request): the Windows Media Format sync reader reads compressed samples per stream (SetReadStreamSamples is per stream,
+      # the reader used the last call's flag for all), and a failed reinit keeps the reader's streams instead of freeing the array (the next call wrote
+      # through NULL: KiriKiri's movie plugin, krmovie.dll). Failure paths and compressed reading only. The i386 farm's winegstreamer.dll; put back
+      # below, before the extra-DLL builds, so the 64-bit winegstreamer.dll stays as it is.
+      - name: Patch wine wm_reader to read compressed samples per stream
+        run: python3 tools/patch-wine-wmreader-compressed-streams.py wine
+
+      # madeira-bcd (same pull request): ContiguousCopyFrom of a Direct3D 9 surface buffer locks the surface with D3DLOCK_DISCARD instead of reading
+      # it back first (a GPU wait per frame on DXMT). Reached only by a program that copies into a d3d9 surface buffer (Media Foundation's EVR path).
+      # The i386 farm's mfplat.dll; the 64-bit mfplat.dll is a committed binary: tools/build-wine-fresh-dlls.sh applies it again.
+      - name: Patch wine mfplat so a d3d9 surface buffer's copy discards its contents
+        run: python3 tools/patch-wine-mfplat-d3d9-discard-copy.py wine
+
+      - name: Check the Wine pull request 78 patches
+        run: python3 tests/host/check-wine-mf-patches.py
+
+      - name: Check the wintrust code-signing root pin
+        run: python3 tests/host/check-wintrust-root-pin.py
 
       - name: Check the 64-bit rebuild patches
         run: python3 tests/host/check-wine-pe-patches.py
@@ -2202,6 +2341,16 @@ jobs:
         run: |
           python3 tests/host/check-avail-phys.py
           python3 tools/patch-wine-avail-phys.py wine/dlls/ntdll/unix/system.c
+
+      - name: Preserve the IOKit property string terminator (Playport 0041)
+        run: |
+          python3 tests/host/check-iokit-string.py
+          python3 tools/patch-wine-iokit-string.py wine/dlls/ntdll/unix/system.c
+
+      - name: Return STATUS_NOT_IMPLEMENTED from iOS battery status probe
+        run: |
+          python3 tests/host/check-wine-battery-ios.py
+          python3 tools/patch-wine-battery-ios.py wine/dlls/ntdll/unix/system.c
 
       # Self-modifying-code fault storms (RockstarService, builds 435-437):
       # the ARM64EC SMC path decides plain and backpatched stores without
@@ -2441,6 +2590,9 @@ jobs:
       - name: Check the opt-in D3D12 pipeline library
         run: python3 tests/host/check-d3d12-pipeline-library.py
 
+      - name: Check opt-in D3D12 MakeResident
+        run: python3 tests/host/check-d3d12-make-resident.py
+
       # madeira-bcd (round 2026-10-24): d3d12-pso-cached-blob = 1 (opt-in): ID3D12PipelineState::GetCachedBlob answers a
       # 16-byte blob instead of E_NOTIMPL (Resident Evil Requiem's demo ends in its fatal-error dialog right after the call).
       - name: Check the opt-in D3D12 pipeline cached blob
@@ -2450,6 +2602,10 @@ jobs:
       # compiles, is built once more without those factors after Metal's refusal (Freddy's House, Poppy Playtime, ReSkate: draws skipped).
       - name: Check the Direct3D 12 dual-source blend fallback
         run: python3 tests/host/check-d3d12-dual-source-drop.py
+      # madeira-bcd (round 714, M1 S1): SRC1 blend factors where Metal cannot honour them (a later target, or target 0 beside a second
+      # target) are neutralised before the pipeline is built: Metal ends the process for them (Cyberpunk 2077, six logs).
+      - name: Check the Direct3D 12 SRC1 blend factors on later targets
+        run: python3 tests/host/check-d3d12-src1-later-targets.py
 
       # madeira-bcd (round 660, M011): Settings › Storage › Find games never makes a crash handler or reporter a game's card (Timberborn 5BM9HV).
       - name: Check the external drive game scan
@@ -2523,6 +2679,9 @@ jobs:
             echo "::error::base compile error in $f :: $MSG"
           done
 
+      - name: Patch Wine wineserver send-port cache
+        run: python3 tools/patch-wine-wineserver-sendport-cache.py wine
+
       - name: Build wineserver
         # Keep going so one run reports every broken stage (and caches FEX and
         # LLVM). "Verify all linked archives exist" still fails the job before
@@ -2536,6 +2695,26 @@ jobs:
         run: |
           python3 tools/patch-wine-vulkan-suboptimal.py
           grep -q MADEIRA_VK_HOST_SUBOPTIMAL wine/dlls/win32u/vulkan.c
+
+      # madeira-bcd (2026-11-22, build 702; X-Plane 12: "başından beri bu oyunda FPS sayacımız çalışmıyor"): a Windows Vulkan game's presents go
+      # into the frame-time ring (BCDFrameRing.c) for the HUD's FPS and the [session] line, as DXMT's and OpenGL's do. Written into the checked-out
+      # tree like the change above (the Wine pin and its caches stay). The check runs first, on copies: once, idempotent, every order with the
+      # other two scripts that change win32u/vulkan.c, the block compiled on the host, the wiring.
+      - name: Check and patch Wine's win32u Vulkan present (frame ring)
+        run: |
+          python3 tests/host/check-vk-present-ring.py --require-wine
+          python3 tools/patch-wine-vulkan-frame-ring.py
+          grep -q "madeira-bcd frame ring (Vulkan)" wine/dlls/win32u/vulkan.c
+
+      # madeira-bcd (2026-11-22, build 703; X-Plane 12 drew its menu at the screen's 120 with the limit at 60): the app's frame-rate limit (60 / 40 /
+      # 30 FPS, the vsync mode) holds a Windows Vulkan game's presents too, in win32u before the host's present (build/win32u-unix/vulkan_ios.c,
+      # madeira_vk_fps_cap_pace); MADEIRA_VK_FPS_CAP=0 turns it off. The check runs first: the patch in every order with the other three that change
+      # win32u/vulkan.c, and the pacing timed on the runner.
+      - name: Check and patch Wine's win32u Vulkan present (frame-rate limit)
+        run: |
+          python3 tests/host/check-vk-fps-cap.py --require-wine
+          python3 tools/patch-wine-vulkan-fps-cap.py
+          grep -q "madeira-bcd fps cap (Vulkan)" wine/dlls/win32u/vulkan.c
 
       # madeira-bcd (night round 2026-11-11, FINAL FANTASY VII (2013) 9J06NQ, G4 S13): NtGdiEnumFonts cut a face name longer than the 32-WCHAR
       # field of its LOGFONTW (Qt 4 hands gdi32 a 32-character name without a terminator, length 33); the iOS SDK's fortified memcpy aborted
@@ -2867,7 +3046,9 @@ jobs:
       - name: Build xtajit64.dll (FEX fixes, AVX opt-in)
         if: env.MINGW_OK == '1'
         continue-on-error: true
-        run: bash tools/build-xtajit64.sh
+        run: |
+          python3 tests/host/check-turing-exec-recheck.py
+          bash tools/build-xtajit64.sh
 
       - name: Save FEX ARM64EC build
         if: steps.fexeccache.outputs.cache-hit != 'true' && hashFiles('FEX/build-arm64ec/Bin/libarm64ecfex.dll') != ''
@@ -3093,6 +3274,10 @@ jobs:
           # night round 2026-11-11 (G2 S3; R0GHX7, HJZJ1P, 7XG9VK, WFRZ8A): the service is looked at once more after its settle and started again when it died
           python3 tests/host/check-dock-ceg-service-restart.py
           python3 tools/patch-dock-ceg-service-restart.py madeira-dock/src/scm.c || echo "::warning::Dock CEG service restart patch not applied"
+          # round 714 (F1 S3; CEG class A: 066P0C, CSP7E6, CT98X6, NS4R70, EYCX54, PKTC7C): a service start of -1 in a manager this host started gets one
+          # fresh services.exe and one more start (env.MADEIRA_DOCK_CEG_SCM_RESTART = 0 skips it)
+          python3 tests/host/check-dock-ceg-scm-restart.py
+          python3 tools/patch-dock-ceg-scm-restart.py madeira-dock/src/scm.c || echo "::warning::Dock CEG services.exe restart patch not applied"
           python3 tools/patch-dock-ceg-retry.py madeira-dock/src/launch.c || echo "::warning::Dock CEG retry patch not applied"
           python3 tools/patch-dock-ceg-already-prepared.py madeira-dock/src/launch.c madeira-dock/src/validation.c || echo "::warning::Dock CEG already-prepared patch not applied"
           # 2026-11-20 (a Discord request: Steam launch options): a Steam game's Launch arguments go to Valve's LaunchApp as its user arguments
@@ -3224,6 +3409,19 @@ jobs:
       - name: Patch DXMT D3D9 index-buffer range refresh
         run: python3 tools/patch-dxmt-d9-ib-range.py
 
+      # Resident Evil 4 (2005, B1TDSR build 686: 4 FPS): the game locks one dynamic vertex buffer 210 times a frame, 1 to 256 bytes each, and
+      # every draw after a lock copied the whole ~3.8 MB mirror ("buffer refresh per frame: vb whole 206.5 (787.72 MB)"). DXMT_D9_VB_RANGE
+      # (OFF unless env.DXMT_D9_VB_RANGE = 1; "[vb-range] madeira-bcd on/off" in the log) copies only the vertex bytes a non-indexed draw
+      # reads, with the index-buffer range's state machine; instancing, indexed and user-pointer draws and every doubtful stream keep the whole
+      # copy. The census line gets the vertex range fields. The check runs the bookkeeping against a model of the GPU generations. Right after
+      # the index-buffer patch (it reuses that patch's header and extends its census line and BuildDrawCapture); before the i386 farm key, which
+      # hashes it, and the 64-bit Direct3D 9 build (both compile the patched dxmt/src/d3d9).
+      - name: Check DXMT D3D9 vertex-buffer range refresh
+        run: python3 tests/host/check-dxmt-d9-vb-range.py
+
+      - name: Patch DXMT D3D9 vertex-buffer range refresh
+        run: python3 tools/patch-dxmt-d9-vb-range.py
+
       # Far Cry 2 (Z7CADQ, round 624 agent D2 S16): with MADEIRA_FRAME_STATS (off by default) GetData times its park on the GPU
       # fence and [d3d9-query] gets a third line, parked ms a frame and issue-to-complete percentiles. Without it nothing changes.
       # After the index-range patch (same census file); before the i386 farm key, which hashes it.
@@ -3248,6 +3446,13 @@ jobs:
       - name: Patch DXMT D3D11 stuck query report
         run: python3 tools/patch-dxmt-d11-query-stuck.py
 
+      # Opt-in (owner's decision 2026-11-25; willfaust/dxmt pull request #58 by Dragooon, commit 3dacbe5b): env.MADEIRA_D3D11_QUERY_PARK = 1
+      # parks a burst of GetData polls on an event query on the queue's shared event (up to 1 ms a poll) instead of spinning; BCD's logs show
+      # the spin in 42 logs of 21 titles. Off unless a game's file sets it. After the stuck-query patch (it reuses its accessor and probe).
+      # The i386 d3d11.dll and d3d11-src.dll. Before the farm key.
+      - name: Patch DXMT D3D11 event query parking
+        run: python3 tools/patch-dxmt-d11-query-park.py
+
       # Alan Wake (A6232G, round 630 agent O1 S3): 67 pipelines a run failed ("Fragment input(s) user(NORMAL0) ... not written by vertex
       # shader") because the SM3 vertex-output walk dropped NORMAL/TANGENT/BINORMAL/BLENDWEIGHT/BLENDINDICES/DEPTH; it emits them now,
       # under the names the pixel side already reads and stubs. After the D3D9/D3D11 query chain (each of its steps directly follows
@@ -3264,6 +3469,20 @@ jobs:
       - name: Patch DXMT D3D9 lock statistics
         run: python3 tools/patch-dxmt-d9-lock-stats.py
 
+      # Grim Dawn (WBK361) & Witcher 2 (build 1006): keyless draw-batch bounds/null guards + opt-in MADEIRA_D3D9_FORCE_MT=1.
+      - name: Check DXMT D3D9 batch safety
+        run: python3 tests/host/check-dxmt-d9-batch-safety.py
+
+      - name: Patch DXMT D3D9 batch safety
+        run: python3 tools/patch-dxmt-d9-batch-safety.py
+
+      # Devil May Cry 5 (00T7G1, build 1006): return clean parse error on unhandled DXBC opcodes (e.g. 202 FTOD) instead of SIGABRT.
+      - name: Check DXMT airconv unhandled DXBC opcode guard
+        run: python3 tests/host/check-dxmt-airconv-unhandled-op.py
+
+      - name: Patch DXMT airconv unhandled DXBC opcode guard
+        run: python3 tools/patch-dxmt-airconv-unhandled-op.py
+
       # Batman: Arkham City (round 626, agent T S2, 9AGR39/AE9TXK): a tessellation mesh pipeline that did not compile ("Total mesh size
       # (33792) exceeds the maximum mesh size allowed (32768)") left no pipeline bound and its draws made the driver fault; they are now
       # dropped until a pipeline of that kind compiles ([mesh-skip] ml870; geometry the same). The i386 d3d11.dll and d3d11-src.dll.
@@ -3273,6 +3492,12 @@ jobs:
 
       - name: Patch DXMT mesh pipeline failures
         run: python3 tools/patch-dxmt-tess-pso-failed.py
+
+      - name: Check DXMT ordinary graphics pipeline failures
+        run: python3 tests/host/check-dxmt-d11-graphics-pso-failed.py
+
+      - name: Patch DXMT ordinary graphics pipeline failures
+        run: python3 tools/patch-dxmt-d11-graphics-pso-failed.py
 
       # FIFA 23 (night round 2026-11-11, G4 S12; HPM5D7, KAXT96): UpdateSubresource(1) on a STAGING buffer, which has no Metal buffer, made
       # the encode thread dereference an empty Rc (d3d11.dll+0x98818, c0000005 22 s in). Direct3D 11 drops such a call and so does the
@@ -3294,7 +3519,9 @@ jobs:
       # limits (16384 / 2048 slices; 3D 2048) reached Metal, whose validation aborts the process; it gets E_INVALIDARG as on Windows
       # ([dxmt-tex-limit]). Same two DLLs as above.
       - name: Patch DXMT texture size limits
-        run: python3 tools/patch-dxmt-texture-limit.py
+        run: |
+          python3 tools/patch-dxmt-texture-limit.py
+          python3 tools/patch-dxmt-internal-texture-limit.py
 
       # Hatred (night round 2026-11-11, G5 S15; PKJ7ZW): env.MADEIRA_VIEW_PRIVATE_REF = 1 (off by default) makes a view hold its resource
       # with a private reference, as Windows' views do (Unreal Engine 4.10 checks its back buffer's reference count; [view-ref]). Same
@@ -3318,6 +3545,13 @@ jobs:
 
       - name: Patch DXMT Lossless Scaling frame generation (opt-in)
         run: python3 tools/patch-dxmt-lsfg.py
+
+      # madeira-bcd (build 707; the in-game HUD's "15+15"): the presents of Lossless Scaling's generated frames carry a mark, and the
+      # encode thread tells winemetal right before each (MadeiraCtl op 31): they go into the app's ring of frames made, not the frame
+      # ring, so the HUD writes them after the game's rate and the frame times stay the game's. Every other present is encoded as
+      # before. After the Lossless Scaling patch, before the i386 farm key (d3d11-src.dll gets it through BCD_PATCHES).
+      - name: Patch DXMT to mark the frames frame generation made
+        run: python3 tools/patch-dxmt-frames-made.py
 
       # env.MADEIRA_DXMT_FAULT_INFO = 1 (off by default): command buffers with
       # encoder execution status, labelled encoders and a [fault-enc] line after
@@ -3744,6 +3978,21 @@ jobs:
       - name: Patch winemetal VideoToolbox frame interpolation (experiment, opt-in)
         run: python3 tools/patch-winemetal-vt-interp.py
 
+      # madeira-bcd (build 707; the in-game HUD's "15+15"): every frame made by frame generation goes into the app's ring of frames made
+      # (bcd_frame_made_push_n), never into the frame ring: a present marked by MadeiraCtl op 31 (DXMT's and the Direct3D 12 bridge's
+      # Lossless Scaling frames), VideoToolbox's pictures and MetalFX's interpolated frame where they are shown. Without frame generation
+      # every present goes into the frame ring as before. After the VideoToolbox patch.
+      - name: Check the frames frame generation made
+        run: python3 tests/host/check-frames-made.py
+      - name: Patch winemetal to count the frames frame generation made apart
+        run: python3 tools/patch-winemetal-frames-made.py
+
+      # madeira-bcd: opt-in native single-pass Metal Post-FX + .cube 3D LUT (off by default, zero GPU cost when off).
+      - name: Check native Metal Post-FX
+        run: python3 tests/host/check-postfx.py
+      - name: Patch winemetal for opt-in Metal Post-FX
+        run: python3 tools/patch-winemetal-postfx.py
+
       # madeira-bcd: env.MADEIRA_X64_MACHINE = 1 (off by default): a 32-bit program that asks which machine is native
       # (IsWow64Process2, PROCESSOR_ARCHITEW6432) hears AMD64 instead of ARM64 (BeamNG.drive's launcher starts its
       # native ARM64 build, which cannot load, otherwise). Applied to kernelbase/process.c and ntdll/env.c ONLY for
@@ -3813,6 +4062,12 @@ jobs:
           python3 tests/host/check-dinput-cdecl-callbacks.py
           python3 tools/patch-wine-dinput-cdecl-callbacks.py wine
 
+      # OpenSmash (Image 3, build 1002): expose api-ms-win-core-memory-l1-1-7 -> kernelbase.dll and match <= schema revision in ApiSetQueryApiSetPresenceEx.
+      - name: Expose api-ms-win-core-memory-l1-1-7 through apisetschema (i386 farm only)
+        run: |
+          python3 tests/host/check-apiset-memory-1-1-7.py
+          python3 tools/patch-wine-apiset-memory-1-1-7.py wine
+
       # WoW64's 32-bit Windows farm (app/Madeira/i386-windows), which upstream
       # builds from the pinned wine and DXMT (build/wine-i386) and does not
       # commit. Cached per wine/DXMT revision and per the tools/patch-wine-*.py
@@ -3855,9 +4110,10 @@ jobs:
         run: |
           git -C wine checkout -- dlls/ntdll/env.c dlls/kernelbase/process.c dlls/ntdll/exception.c dlls/kernelbase/debug.c dlls/msvcrt/main.c
           git -C wine checkout -- dlls/ntdll/heap.c
-          git -C wine checkout -- dlls/ntdll/loader.c
+          git -C wine checkout -- dlls/ntdll/loader.c dlls/apisetschema/apisetschema.spec
           git -C wine checkout -- dlls/dinput   # round 669: tools/patch-wine-dinput-cdecl-callbacks.py
           git -C wine checkout -- dlls/kernelbase/file.c   # build 666: the overlapped poll (i386 farm here; arm64ec only in kernelbase-optin.dll)
+          git -C wine checkout -- dlls/winegstreamer/wm_reader.c   # 2026-11-25: tools/patch-wine-wmreader-compressed-streams.py (i386 farm here; the extra-DLL step builds the 64-bit winegstreamer.dll from this tree)
 
       # madeira-bcd: DXMT's Direct3D 9 frontend compiled for arm64ec (tools/build-d3d9-x64-dll.sh), shipped as
       # arm64ec-windows/d3d9-dxmt.dll NEXT TO Wine's d3d9.dll, which stays the default: a 64-bit game gets it as its d3d9.dll only
@@ -4237,10 +4493,29 @@ jobs:
       - name: Check guard history and commit guard clear
         run: python3 tests/host/check-guard-hist.py
 
+      # Round 707 (M4 S7; Half-Life 2): env.MADEIRA_GUARD_NEIGHBOUR_PASS = 1, a store beside a guard page in the same 16 KB host page passes.
+      - name: Check the guard neighbour pass
+        run: python3 tests/host/check-guard-neighbour-pass.py
+
+      # Round 707 (G1 S7; Buckshot Roulette): env.MADEIRA_CHILD_ARGS reads a program name with a blank.
+      - name: Check MADEIRA_CHILD_ARGS names
+        run: python3 tests/host/check-child-args-name.py
+
+      # Round 707 (G1 S23; MemeticBox): a click on a game window's frame no longer freezes the game in its size/move loop.
+      - name: Check the size/move loop drains input
+        run: python3 tests/host/check-move-loop-input-wake.py
+
       # madeira-bcd (night round 2026-11-11, G6 S7: The Binding of Isaac, a 32-bit program's 1 GB reservation placed outside its window): [jumbo-wow] says where it went (log only) and
       # env.MADEIRA_WOW_JUMBO_INSIDE (default off) refuses a placement outside the window; the two helpers compiled on the host.
       - name: Check 32-bit jumbo reservations
         run: python3 tests/host/check-wow-jumbo-inside.py
+      # madeira-bcd (round 714, G1 S1): a 32-bit program's VirtualAlloc2 with no ceiling of its own gets the guest's (Isaac Repentance+).
+      - name: Check 32-bit VirtualAlloc2 requests without a ceiling
+        run: python3 tests/host/check-wow-ex-noceiling.py
+
+      # madeira-bcd (round 714, M4 D7): [stack-narrow], the failure-path line for a 64-bit program's access to the low 32 bits of its own stack.
+      - name: Check the narrowed stack address line
+        run: python3 tests/host/check-stack-narrow.py
 
       # madeira-bcd: env.MADEIRA_ALIAS_RELEASE (off by default): anonymous JIT aliases follow
       # MEM_RELEASE and MEM_DECOMMIT (Ratchet & Clank: Rift Apart froze loading a save).
@@ -4274,6 +4549,12 @@ jobs:
         run: |
           python3 tests/host/check-nt-fail-log.py
           python3 tests/host/check-map-name-log.py
+
+      # madeira-bcd: section-view-grow (willfaust/Madeira #632 by Dragooon): a MEM_RESERVE view of a file section that is longer than its file
+      # (Path of Exile 2's LMDB caches: [nt-fail] NtMapViewOfSection status=c000001f, build 625) is mapped by extending the file, capped at
+      # env.MADEIRA_SECTION_VIEW_CAP_GB (16); only the branch that used to return that status runs it. env.MADEIRA_SECTION_VIEW_GROW = 0 turns it off.
+      - name: Check section-view-grow
+        run: python3 tests/host/check-section-view-grow.py
 
       # round 579: an AnyCPU IL-only .NET program (PE32, no 32BITREQUIRED) was run as a native ARM64 process, whose set has no
       # mscoree.dll: "mscoree.dll not found, IL-only binary ... cannot be loaded", c000007b (The Dishwasher: Vampire Smile,
@@ -4428,6 +4709,12 @@ jobs:
       - name: Check the DirectX Shader Compiler opt-in DLL
         run: python3 tests/host/check-dxcompiler-optin.py
 
+      # M1-S10 (build 708): env.MADEIRA_OPTIN_DLLS = icuuc,icuin: BCD's ICU4C 78.3 (ARM64EC, tools/build-icu-optin.sh) for Qt 6 programs, whose Qt6Core.dll
+      # imports icuuc.dll and icuin.dll (Bloodborne's launcher): the pins, the trim rules, the probe, the licence, the policy, the rules, the fixtures, the
+      # row; a built pair is checked too when one is at hand.
+      - name: Check the ICU opt-in DLLs
+        run: python3 tests/host/check-icu-optin.py
+
       # madeira-bcd (round 2026-11-11, G7 S1): combase-optin.dll (env.MADEIRA_OPTIN_DLLS = combase): a thread that never started COM
       # uses a process MTA that is created on first need (Unreal Engine 5's FAsyncLoadingThread: Meccha Chameleon, Hubert).
       - name: Check the combase implicit MTA
@@ -4460,7 +4747,9 @@ jobs:
         run: python3 tests/host/check-dxmt-d11-swapchain-rotation.py
 
       - name: Check DXMT texture size limits
-        run: python3 tests/host/check-dxmt-texture-limit.py
+        run: |
+          python3 tests/host/check-dxmt-texture-limit.py
+          python3 tests/host/check-dxmt-internal-texture-limit.py
 
       - name: Check DXMT view private references
         run: python3 tests/host/check-dxmt-view-private-ref.py
@@ -5010,6 +5299,10 @@ jobs:
       - name: Check D3D12 attachless split
         run: python3 tests/host/check-d3d12-attachless-split.py
 
+      # ExecuteIndirect signatures with several arguments per record, expanded from CPU-written records (Teardown, build 687): indirect-expand.
+      - name: Check D3D12 indirect expand
+        run: python3 tests/host/check-d3d12-indirect-expand.py
+
       - name: Build madeira_d3d12.dll from source
         env:
           MAD_BUILD_ID: ipa ${{ steps.bn.outputs.n }}
@@ -5147,12 +5440,9 @@ jobs:
           path: wine-fresh
           key: wine-fresh-${{ steps.winerev.outputs.sha }}-v1
 
-      # Build 663 (lead): shell32 is left out. Its only change in the set is a NULL guard for a crash in a folder window
-      # (tools/patch-wine-shell32-navpane-null.py), and it was 9.4 MB of the set's 20.5 MB compressed; the committed shell32.dll stays.
+      # The native ARM64 shell32 navigation-pane guard ships under its own name with a separate opt-in.
       - name: Build the rebuilt 64-bit Wine set (env.MADEIRA_WIN64_FRESH)
         continue-on-error: true
-        env:
-          FRESH_EXCLUDE: shell32.dll
         run: bash tools/build-wine-fresh-dlls.sh "$GITHUB_WORKSPACE/wine/build-native"
 
       - name: Save the rebuilt 64-bit Wine set's build trees
@@ -5196,10 +5486,37 @@ jobs:
           path: build/dxc-win/out
           key: dxc-win-x64-v1-${{ hashFiles('build/dxc-win/0001-mingw-w64-build.patch', 'build/dxc-win/mingw-x86_64.cmake', 'tools/build-dxcompiler.sh') }}
 
+      # M1-S10 (build 708): icuuc-optin.dll and icuin-optin.dll, ICU4C 78.3 (Unicode licence) built for ARM64EC from the release tarball in Debian's
+      # archive (SHA-256 checked; tools/build-icu-optin.sh) for Qt 6 programs. Only build/icu-win/out (the two stripped DLLs and their stamp, about
+      # 14 MB) is cached; a miss builds them (a native ICU for its tools and the probe that judges the trimmed data, then the two DLLs: a few minutes).
+      # The script ships the current DLLs on a hit too. A failure only loses the DLLs; the check below then names the list line and rule that want them.
+      - name: Restore ICU (icuuc.dll and icuin.dll, ARM64EC)
+        id: icucache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/icu-win/out
+          key: icu-win-arm64ec-v1-${{ hashFiles('tools/build-icu-optin.sh', 'build/icu-win/trim-data.py', 'build/icu-win/icu-probe.c', 'build/icu-win/icu-probe.expected', 'build/icu-win/check-icu-dlls.py', 'build/icu-win/ICU-LICENSE.txt') }}
+
+      - name: Build ICU and ship it as icuuc-optin.dll and icuin-optin.dll
+        if: env.MINGW_OK == '1'
+        continue-on-error: true
+        run: bash tools/build-icu-optin.sh
+
+      - name: Save ICU (icuuc.dll and icuin.dll, ARM64EC)
+        if: steps.icucache.outputs.cache-hit != 'true' && hashFiles('build/icu-win/out/icuuc.dll') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: build/icu-win/out
+          key: icu-win-arm64ec-v1-${{ hashFiles('tools/build-icu-optin.sh', 'build/icu-win/trim-data.py', 'build/icu-win/icu-probe.c', 'build/icu-win/icu-probe.expected', 'build/icu-win/check-icu-dlls.py', 'build/icu-win/ICU-LICENSE.txt') }}
+
       # Round 624 (agent E2 S3): the step that builds the opt-in DLLs may fail without failing the build; a DLL a game list or an
       # auto-tune rule names in env.MADEIRA_OPTIN_DLLS (Glyphica's kernelbase-optin.dll, build 624) must not go missing silently.
       - name: Verify the opt-in DLLs the lists and rules name
         run: python3 tools/check-optin-dlls-shipped.py app/Madeira/arm64ec-windows
+
+      - name: Check guarded Wine device notification unregistration
+        run: python3 tests/host/check-sechost-notify.py
 
       - name: Save wine arm64ec build
         if: steps.wineeccache.outputs.cache-hit != 'true' && hashFiles('wine/build-arm64ec/dlls/msvcr80/arm64ec-windows/msvcr80.dll') != ''
@@ -5286,9 +5603,10 @@ jobs:
           # d3d11-src.dll without the second: tools/build-d3d11-dll.sh's BCD_PATCHES did not name it). Night round 2026-11-11: FIFA 23's
           # [update-subresource-staging], Wesnoth's [swapchain-rotation], [dxmt-tex-limit] and Hatred's [view-ref] too.
           # Round 660: LEGO City Undercover's [layer-format] too (BHZRNE, 536JZ2: a 64-bit game never had the 32-bit DLLs' fix).
+          # 2026-11-25 (owner's decision): the opt-in event-query parking too (tools/patch-dxmt-d11-query-park.py, [query-park]).
           # 2026-11-15 (owner's decision): the short constant buffers and 16-bit index realignment the pin compiles for i386 only, the tiny
           # fullscreen window and the opt-in fault report too (tools/patch-d3d11-src-all-arch.py, BCD_PATCHES).
-          for m in "[copy-structure-count] skipped #" "[rtv-fail] #" "[srv-getdesc] madeira-bcd #" "[query-stuck] madeira-bcd query=" "[mesh-skip] ml870 " "[update-subresource-staging] skipped #" "[swapchain-rotation] madeira-bcd: SetRotation(" "[dxmt-tex-limit] CreateTexture2D refused " "[layer-format] madeira-bcd: back buffer format " "[view-ref] madeira-bcd #" "[lsfg] madeira-bcd " "[cb-short] madeira-bcd #" "[idx-align] madeira-bcd" "[wsi-fullscreen] a fullscreen swapchain" "[fault-enc] madeira-bcd frame "; do
+          for m in "[copy-structure-count] skipped #" "[rtv-fail] #" "[srv-getdesc] madeira-bcd #" "[query-stuck] madeira-bcd query=" "[query-park] madeira-bcd: " "[mesh-skip] ml870 " "[graphics-pso-skip] " "[update-subresource-staging] skipped #" "[swapchain-rotation] madeira-bcd: SetRotation(" "[dxmt-tex-limit] CreateTexture2D refused " "[layer-format] madeira-bcd: back buffer format " "[view-ref] madeira-bcd #" "[lsfg] madeira-bcd " "[cb-short] madeira-bcd #" "[idx-align] madeira-bcd" "[wsi-fullscreen] a fullscreen swapchain" "[fault-enc] madeira-bcd frame "; do
             LC_ALL=C grep -aqF "$m" app/Madeira/arm64ec-windows/d3d11.dll && continue
             [ -f app/Madeira/arm64ec-windows/d3d11-src.dll ] && LC_ALL=C grep -aqF "$m" app/Madeira/arm64ec-windows/d3d11-src.dll && continue
             NEED="$NEED \"$m\""
@@ -5634,6 +5952,14 @@ jobs:
       - name: Check MADEIRA_ENV_LOCKED
         run: python3 tests/host/check-env-locked.py
 
+      # build 1006 (MGS4 N0AFBG/8C1C18 + MB689V): protect app-armed/non-absolute MADEIRA_SWAP_FILE.
+      - name: Check MADEIRA_SWAP_FILE overwrite guard
+        run: python3 tests/host/check-swap-file-guard.py
+
+      # build 1006 (Discord #ideas #3): opt-in movable Windows desktop icons (explorer-fresh.exe).
+      - name: Check movable desktop icons patch and opt-in wiring
+        run: python3 tests/host/check-desktop-movable-icons.py
+
       # madeira-bcd (upstream port 2026-10-25): the guest's stdin and stdout on pipes and a forced console, all opt-in
       # (env.MADEIRA_STDIN_PIPE, env.MADEIRA_STDOUT_PIPE, env.MADEIRA_FORCE_CONSOLE, or Documents/bcd-stdin.txt, bcd-stdout.txt, bcd-
       # console.txt); the accessors run over real pipes.
@@ -5658,9 +5984,13 @@ jobs:
         run: python3 tests/host/check-steam-cloud.py
 
       # madeira-bcd (upstream port 2026-10-25): SteamRemoteCache, which rewrites the list Valve's client answers Steam Cloud API saves
-      # from, compiled on the host over temporary prefixes; off in BCD unless env.MADEIRA_STEAM_CLOUD_REMOTECACHE is set.
+      # from, compiled on the host over temporary prefixes; in BCD only when a save is missing from it (round 714), 0 never, 1 always.
       - name: Check Valve's client's remotecache.vdf
         run: python3 tests/host/check-steam-remotecache.py
+
+      # madeira-bcd (round 714, A1 S10): env.MADEIRA_RELATIVE_CURSOR = 1 shows the game's cursor in Mouse-look while the game shows it.
+      - name: Check Mouse-look and the game's own cursor
+        run: python3 tests/host/check-relative-cursor.py
 
       # madeira-bcd (upstream port 2026-10-25): the Steam game language (depots, install record, DLC depots, device mapping) and the
       # download and install sizes, on the production app info and record writer; English unless a language is chosen.
@@ -5811,6 +6141,19 @@ jobs:
       # the setup; the production ZIP reader and registry writer run on the host.
       - name: Check BCD Dock's client components setup
         run: python3 tests/host/check-dock-components.py
+
+      # madeira-bcd (branch steam-client, 2026-11-21, milestone M1): Steam for Windows, experimental and off unless switched on (Valve's own
+      # Steam client in a Wine desktop). Valve's client manifest read into packages; the installer on a stand-in host (sizes, SHA-256, a dropped
+      # connection taken up again, BCD Dock's folder as it was); the update host's rules against a server on the runner; the session's settings,
+      # the registry values with BCD Dock's own check afterwards, the log watch, and the wiring of the session. Fixtures are made at run time.
+      - name: Check Steam for Windows (experimental)
+        run: python3 tests/host/check-steam-desktop.py
+
+      # madeira-bcd (2026-11-22, build 701): X-Plane 12 at its lowest graphics settings (xplane-graphics = lowest, XPlaneGraphics.swift):
+      # the defaults of its Resources/settings.txt lowered before a start (all configs but safe mode, every other byte kept), X-Plane's own
+      # file kept and put back, an update's new file, and the wiring (launch hook, project, catalog, list line, CI). A made-up fixture only.
+      - name: Check X-Plane 12's lowest graphics defaults
+        run: python3 tests/host/check-xplane-graphics.py
 
       # madeira-bcd (upstream port 2026-10-25): the window census of a Dock start under AddressSanitizer and ThreadSanitizer, the born-
       # minimized restore, and env.MADEIRA_RESTORE_BORN_MINIMIZED_LATE = 1 (the restore goes on after the starting screen; off unless
@@ -6046,12 +6389,12 @@ jobs:
           MIN=$(plutil -extract MinimumOSVersion raw build-out/Madeira.xcarchive/Products/Applications/Madeira.app/Info.plist)
           python3 tools/check-availability-warnings.py --min "$MIN" build archive.log ntdll.log win32u.log
 
-      - name: Package Madeira and Madeira2 unsigned IPAs
+      - name: Package the BCD unsigned IPA
         run: python3 tools/ota-variants.py package build-out/Madeira.xcarchive/Products/Applications/Madeira.app build-out ${{ steps.bn.outputs.n }}
 
       # Over-the-air install: sign with the owner's certificate (kept in the
-      # owner's PRIVATE bucket, never in the repository) and put both signed IPAs
-      # plus installation pages (7-day pre-signed links) in the same bucket.
+      # owner's PRIVATE bucket, never in the repository) and put the signed BCD IPA
+      # and its installation pages (7-day pre-signed links) in the same bucket.
       # A signing/upload failure is caught by the private-bucket gate below.
       - name: Sign for OTA install (private bucket)
         id: ota
@@ -6069,7 +6412,7 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: bash tools/sign-and-publish-ota.sh build-out/Madeira-0.1.${{ steps.bn.outputs.n }}-unsigned.ipa ${{ steps.bn.outputs.n }} build-out/Madeira2-0.1.${{ steps.bn.outputs.n }}-unsigned.ipa
+        run: bash tools/sign-and-publish-ota.sh build-out/Madeira-0.1.${{ steps.bn.outputs.n }}-unsigned.ipa ${{ steps.bn.outputs.n }}
 
       # Owner's decision (2026-10-02): no IPA artifact on GitHub at all. The
       # repository and its Actions are public, so an artifact is downloadable by

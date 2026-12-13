@@ -62,9 +62,13 @@ import os
     /// The downloads as last seen, to tell a finished download from a cancelled one.
     private var seenDownloads: [Int: SteamOwnedLibrary.Download] = [:]
     private var finished: [BCDFinishedDownload] = []
+    private struct DownloadStructureKey: Equatable { var stateTag: Int; var phaseTag: Int }
+    private var lastDownloadStructure: [Int: DownloadStructureKey] = [:]
+    private var lastSteamNames: [Int: String] = [:]
 
     private init() {
         store.actions = self
+        BCDCompatibilityLive.install()
         finished = Self.loadFinished()
         let library = LibraryModel.shared, games = SteamGamesModel.shared, account = SteamOwnedLibrary.shared
         let changes: [AnyPublisher<Void, Never>] = [
@@ -72,7 +76,6 @@ import os
             games.$games.map { _ in () }.eraseToAnyPublisher(),
             games.$builds.map { _ in () }.eraseToAnyPublisher(),
             account.$owned.map { _ in () }.eraseToAnyPublisher(),
-            account.$downloads.map { _ in () }.eraseToAnyPublisher(),
             account.$playtime.map { _ in () }.eraseToAnyPublisher(),
             SteamSignInModel.shared.$accountName.map { _ in () }.eraseToAnyPublisher(),
             gogChanges,
@@ -80,17 +83,23 @@ import os
             itchChanges,   // BCDItch/BCDLiveStoreItch.swift: says something only once itch.io is in use
             eaChanges,     // BCDEA/BCDLiveStoreEA.swift: only while the experimental EA store is switched on
             amazonChanges, // BCDAmazon/BCDLiveStoreAmazon.swift: only while the experimental Amazon Games store is switched on
+            // Steam for Windows (experimental; BCDSteamDesktopLive.swift): its switch was turned, or its client was installed.
+            NotificationCenter.default.publisher(for: SteamDesktop.didChange).map { _ in () }.eraseToAnyPublisher(),
             // External drives (ExternalDrives.swift): a drive connected or removed moves games between "on this device" and
             // "on the external drive"; a game being moved (GameMover) shows on its page.
             ExternalDrives.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             GameMover.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
         ]
-        // @Published sends before the value is stored: the rebuild runs a moment later, and at
-        // most a few times a second while a download reports its progress.
+        // @Published sends before the value is stored: the rebuild runs a moment later.
         Publishers.MergeMany(changes)
             .receive(on: DispatchQueue.main)
             .throttle(for: .milliseconds(400), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] in self?.rebuild() }
+            .store(in: &watchers)
+        account.$downloads
+            .receive(on: DispatchQueue.main)
+            .throttle(for: .milliseconds(400), scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak self] _ in self?.handleSteamDownloadsUpdate() }
             .store(in: &watchers)
         account.$owned.sink { [weak self] _ in self?.art.removeAll() }.store(in: &watchers)
         // The classic library's Steam line "different saves for ...": the games Steam Cloud and this
@@ -230,6 +239,7 @@ import os
         var desktop = false
         for (position, entry) in library.entries.enumerated() {
             if BCDLauncherSpec.hidesEntry(entry.id) { continue }   // build 600: Battle.net and the EA app are hidden (BCDLaunchers.swift)
+            if BCDSteamDesktopLive.hidesEntry(entry.id) { continue }   // branch steam-client: Steam for Windows' own entry shows only while its switch is on
             if let appID = entry.steamAppID {
                 if steamEntries[appID] == nil { steamEntries[appID] = entry; steamPositions[appID] = position }
                 continue
@@ -253,6 +263,8 @@ import os
             game.added = steamPositions[item.id]
             games.append(game)
         }
+        lastSteamNames = names
+        lastDownloadStructure = Self.downloadStructure(account.downloads)
         gogMerge(&games)
         epicMerge(&games)
         itchMerge(&games)
@@ -261,8 +273,7 @@ import os
         games.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         if store.games != games { store.games = games }
 
-        let downloads = downloadList(names: names) + gogDownloads() + epicDownloads()
-        let allDownloads = downloads + itchDownloads() + eaDownloads() + amazonDownloads()   // itch.io's, the EA store's and Amazon's downloads (BCDItch/, BCDEA/, BCDAmazon/)
+        let allDownloads = collectAllDownloads(names: names)   // itch.io's, the EA store's and Amazon's downloads (BCDItch/, BCDEA/, BCDAmazon/)
         if store.downloads != allDownloads { store.downloads = allDownloads }
         let today = finished.filter { Calendar.current.isDateInToday($0.finished) }
         if store.finishedToday != today { store.finishedToday = today }
@@ -276,6 +287,69 @@ import os
         refreshStorage()
     }
 
+    private static func downloadStructure(_ downloads: [Int: SteamOwnedLibrary.Download]) -> [Int: DownloadStructureKey] {
+        var out: [Int: DownloadStructureKey] = [:]
+        out.reserveCapacity(downloads.count)
+        for (appID, download) in downloads {
+            let stateTag: Int
+            switch download.state {
+            case .queued: stateTag = 0
+            case .active: stateTag = 1
+            case .paused: stateTag = 2
+            case .failed: stateTag = 3
+            }
+            let phaseTag: Int
+            switch download.progress.phase {
+            case .preparing: phaseTag = 0
+            case .checking: phaseTag = 1
+            case .downloading: phaseTag = 2
+            case .finishing: phaseTag = 3
+            }
+            out[appID] = DownloadStructureKey(stateTag: stateTag, phaseTag: phaseTag)
+        }
+        return out
+    }
+
+    private func handleSteamDownloadsUpdate() {
+        guard !store.inGame else { return }
+        let structure = Self.downloadStructure(SteamOwnedLibrary.shared.downloads)
+        if structure == lastDownloadStructure, !store.games.isEmpty {
+            refreshDownloadProgress()
+        } else {
+            rebuild()
+        }
+    }
+
+    private func collectAllDownloads(names: [Int: String]) -> [BCDDownload] {
+        let downloads = downloadList(names: names) + gogDownloads() + epicDownloads()
+        return downloads + itchDownloads() + eaDownloads() + amazonDownloads()
+    }
+
+    private func refreshDownloadProgress() {
+        guard !store.inGame else { return }
+        let account = SteamOwnedLibrary.shared
+        let allDownloads = collectAllDownloads(names: lastSteamNames)
+        if store.downloads != allDownloads { store.downloads = allDownloads }
+        var games = store.games
+        var changed = false
+        for i in games.indices {
+            guard games[i].store == .steam, let appID = Int(games[i].id), let download = account.downloads[appID] else { continue }
+            let progress = download.progress
+            let nextState: BCDGameState
+            switch download.state {
+            case .queued: nextState = .queued
+            case .active: nextState = progress.phase == .finishing ? .installing(progress: progress.fraction) : .downloading(progress: progress.fraction)
+            case .paused: nextState = .downloading(progress: progress.fraction)
+            case .failed: continue
+            }
+            if games[i].state != nextState {
+                games[i].state = nextState
+                changed = true
+            }
+        }
+        if changed { store.games = games }
+    }
+
     /// The games whose saves differ, as ids (SteamOwnedLibrary.cloudUndecided is what the classic
     /// library's Steam section reads); changed only when the list is.
     private func noteSavesDiffer() {
@@ -287,7 +361,9 @@ import os
     /// A game added from Files, or the Wine desktop.
     private func localGame(_ entry: LibraryEntry) -> BCDGame {
         let isDesktop = entry.desktop == true
-        var game = BCDGame(id: BCDLiveID.local(entry.id), title: isDesktop ? "Windows desktop" : entry.title,
+        let rawTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = isDesktop ? (rawTitle.isEmpty || rawTitle == "Desktop" ? "Windows desktop" : rawTitle) : entry.title
+        var game = BCDGame(id: BCDLiveID.local(entry.id), title: title,
                            store: .local, state: .ready, size: entry.folderBytes)
         game.isWindowsDesktop = isDesktop
         game.lastPlayed = entry.lastPlayed
@@ -633,8 +709,8 @@ import os
     /// (the game's sheet) closes first, so what the work shows (the session, an alert, an
     /// existing screen) comes up over BCD's interface itself. At most a second's wait.
     private func settled(_ work: @escaping () -> Void, tries: Int = 0) {
-        let presented = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController?.presentedViewController }.first
+        let presented = UIApplication.shared.bcdAppScenes
+            .compactMap { $0.keyWindow?.rootViewController?.presentedViewController }.first
         guard presented != nil, tries < 20 else { work(); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.settled(work, tries: tries + 1) }
     }
