@@ -2282,6 +2282,30 @@ jobs:
           path: build/dxc-win/out
           key: dxc-win-x64-v1-${{ hashFiles('build/dxc-win/0001-mingw-w64-build.patch', 'build/dxc-win/mingw-x86_64.cmake', 'tools/build-dxcompiler.sh') }}
 
+      # M1-S10 (build 708): icuuc-optin.dll and icuin-optin.dll, ICU4C 78.3 (Unicode licence) built for ARM64EC from the release tarball in Debian's
+      # archive (SHA-256 checked; tools/build-icu-optin.sh) for Qt 6 programs. Only build/icu-win/out (the two stripped DLLs and their stamp, about
+      # 14 MB) is cached; a miss builds them (a native ICU for its tools and the probe that judges the trimmed data, then the two DLLs: a few minutes).
+      # The script ships the current DLLs on a hit too. A failure only loses the DLLs; the check below then names the list line and rule that want them.
+      - name: Restore ICU (icuuc.dll and icuin.dll, ARM64EC)
+        id: icucache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/icu-win/out
+          key: icu-win-arm64ec-v1-${{ hashFiles('tools/build-icu-optin.sh', 'build/icu-win/trim-data.py', 'build/icu-win/icu-probe.c', 'build/icu-win/icu-probe.expected', 'build/icu-win/check-icu-dlls.py', 'build/icu-win/ICU-LICENSE.txt') }}
+
+      - name: Build ICU and ship it as icuuc-optin.dll and icuin-optin.dll
+        if: env.MINGW_OK == '1'
+        continue-on-error: true
+        run: bash tools/build-icu-optin.sh
+
+      - name: Save ICU (icuuc.dll and icuin.dll, ARM64EC)
+        if: steps.icucache.outputs.cache-hit != 'true' && hashFiles('build/icu-win/out/icuuc.dll') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: build/icu-win/out
+          key: icu-win-arm64ec-v1-${{ hashFiles('tools/build-icu-optin.sh', 'build/icu-win/trim-data.py', 'build/icu-win/icu-probe.c', 'build/icu-win/icu-probe.expected', 'build/icu-win/check-icu-dlls.py', 'build/icu-win/ICU-LICENSE.txt') }}
+
       # Round 624 (agent E2 S3): the step that builds the opt-in DLLs may fail without failing the build; a DLL a game list or an
       # auto-tune rule names in env.MADEIRA_OPTIN_DLLS (Glyphica's kernelbase-optin.dll, build 624) must not go missing silently.
       - name: Verify the opt-in DLLs the lists and rules name
